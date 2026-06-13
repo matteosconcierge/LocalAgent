@@ -91,8 +91,39 @@ actor OpenRouterService {
         model.lowercased().contains("minimax-")
     }
 
-    private static func openCodeThinkingType(for model: String) -> String? {
+    private static func isOpenCodeKimiK27CodeModel(_ model: String) -> Bool {
         let normalized = model.lowercased()
+        return normalized.contains("kimi-k2.7") || normalized.contains("kimi-k2p7")
+    }
+
+    private static func isOpenCodeKimiK26Model(_ model: String) -> Bool {
+        let normalized = model.lowercased()
+        return normalized.contains("kimi-k2.6") || normalized.contains("kimi-k2p6")
+    }
+
+    private static func normalizedOpenCodeReasoningEffort(_ effort: String?, for model: String) -> String? {
+        guard let effort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !effort.isEmpty else { return nil }
+
+        if Self.isOpenCodeKimiK26Model(model), effort == "minimal" {
+            return "low"
+        }
+
+        if Self.isOpenCodeKimiK27CodeModel(model), effort == "max" || effort == "xhigh" {
+            return "high"
+        }
+
+        return effort
+    }
+
+    private static func openCodeThinkingType(for model: String, reasoningEffort: String?) -> String? {
+        let normalized = model.lowercased()
+        if Self.normalizedOpenCodeReasoningEffort(reasoningEffort, for: model) != nil {
+            return nil
+        }
+        // Kimi K2.7 Code always emits reasoning_content and rejects disabled/adaptive
+        // thinking; official guidance is to omit `thinking`.
+        if Self.isOpenCodeKimiK27CodeModel(model) { return nil }
         // OpenCode Go returned an internal server error when GLM 5.1 received
         // both `thinking` and `reasoning_effort`; `reasoning_effort` alone still
         // returns `reasoning_content` for GLM.
@@ -1534,11 +1565,16 @@ actor OpenRouterService {
         }()
 
         let useReasoningContent = currentProvider == .openAICompatible && Self.isOpenCodeReasoningContentModel(effectiveModel)
-        let openCodeThinkingType = useReasoningContent ? Self.openCodeThinkingType(for: effectiveModel) : nil
+        let effectiveOpenCodeReasoningEffort = useReasoningContent
+            ? Self.normalizedOpenCodeReasoningEffort(effectiveReasoningEffort, for: effectiveModel)
+            : effectiveReasoningEffort
+        let openCodeThinkingType = useReasoningContent
+            ? Self.openCodeThinkingType(for: effectiveModel, reasoningEffort: effectiveOpenCodeReasoningEffort)
+            : nil
 
         var reasoningConfig: ReasoningConfig? = nil
         var reasoningEffortField: String? = nil
-        if let effort = effectiveReasoningEffort {
+        if let effort = effectiveOpenCodeReasoningEffort {
             switch currentProvider {
             case .openRouter:
                 reasoningConfig = ReasoningConfig(effort: effort)

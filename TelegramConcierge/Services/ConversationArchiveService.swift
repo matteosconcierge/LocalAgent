@@ -127,11 +127,43 @@ actor ConversationArchiveService {
     }
 
     private var openCodeThinkingType: String? {
-        guard usesOpenCodeReasoningContent else { return nil }
+        guard usesOpenCodeReasoningContent,
+              normalizedOpenCodeReasoningEffort == nil else { return nil }
         let normalized = model.lowercased()
+        if isOpenCodeKimiK27CodeModel { return nil }
         if normalized.contains("glm-5.1") { return nil }
         if normalized.contains("minimax-") { return "adaptive" }
         return "enabled"
+    }
+
+    private var isOpenCodeKimiK27CodeModel: Bool {
+        let normalized = model.lowercased()
+        return normalized.contains("kimi-k2.7") || normalized.contains("kimi-k2p7")
+    }
+
+    private var isOpenCodeKimiK26Model: Bool {
+        let normalized = model.lowercased()
+        return normalized.contains("kimi-k2.6") || normalized.contains("kimi-k2p6")
+    }
+
+    private var normalizedOpenCodeReasoningEffort: String? {
+        guard let effort = reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !effort.isEmpty else { return nil }
+
+        if isOpenCodeKimiK26Model, effort == "minimal" {
+            return "low"
+        }
+
+        if isOpenCodeKimiK27CodeModel, effort == "max" || effort == "xhigh" {
+            return "high"
+        }
+
+        return effort
+    }
+
+    private var shouldOmitArchiveTemperature: Bool {
+        guard currentProvider == .openAICompatible else { return false }
+        return isOpenCodeKimiK26Model || isOpenCodeKimiK27CodeModel
     }
 
     /// Stable first message for all archive-memory LLM requests.
@@ -1424,7 +1456,7 @@ actor ConversationArchiveService {
             let model: String
             let messages: [Message]
             let max_tokens: Int?
-            let temperature: Double
+            let temperature: Double?
             let reasoning: ReasoningConfig?
             let reasoning_effort: String?
             let thinking: ThinkingConfig?
@@ -1476,7 +1508,9 @@ actor ConversationArchiveService {
                 archiveReasoningEffort = nil
                 archiveThinking = .init(type: thinkingType)
             } else {
-                archiveReasoningEffort = reasoningEffort
+                archiveReasoningEffort = usesOpenCodeReasoningContent
+                    ? normalizedOpenCodeReasoningEffort
+                    : reasoningEffort
                 archiveThinking = nil
             }
             archiveReasoningHistory = usesOpenCodeReasoningContent ? "preserved" : nil
@@ -1492,7 +1526,7 @@ actor ConversationArchiveService {
                 model: model,
                 messages: requestMessages,
                 max_tokens: maxTokens,
-                temperature: 0.3,
+                temperature: shouldOmitArchiveTemperature ? nil : 0.3,
                 reasoning: archiveReasoningConfig,
                 reasoning_effort: archiveReasoningEffort,
                 thinking: archiveThinking,
