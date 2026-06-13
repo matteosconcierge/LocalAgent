@@ -29,7 +29,7 @@ enum LLMProvider: String, CaseIterable, Identifiable {
         }
     }
 
-    static var defaultProvider: LLMProvider { .openRouter }
+    static var defaultProvider: LLMProvider { .lmStudio }
 
     static func fromStoredValue(_ value: String?) -> LLMProvider {
         guard let normalized = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),

@@ -440,12 +440,41 @@ class ConversationManager: ObservableObject {
             error = "Please configure a messaging channel (Telegram or WhatsApp) first"
             return
         }
-        let apiKey = KeychainHelper.load(key: KeychainHelper.openRouterApiKeyKey) ?? ""
-        if currentLLMProvider == .openRouter && apiKey.isEmpty {
-            error = "Please configure your OpenRouter API key"
-            return
+        let apiKey = (KeychainHelper.load(key: KeychainHelper.openRouterApiKeyKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch currentLLMProvider {
+        case .openRouter:
+            guard !apiKey.isEmpty else {
+                error = "Please configure your OpenRouter API key"
+                return
+            }
+        case .lmStudio:
+            let model = (KeychainHelper.load(key: KeychainHelper.lmStudioModelKey) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !model.isEmpty else {
+                error = "Please configure your local model name"
+                return
+            }
+        case .openAICompatible:
+            let baseURL = (KeychainHelper.load(key: KeychainHelper.openAICompatibleBaseURLKey) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = (KeychainHelper.load(key: KeychainHelper.openAICompatibleModelKey) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let compatibleKey = (KeychainHelper.load(key: KeychainHelper.openAICompatibleApiKeyKey) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !baseURL.isEmpty else {
+                error = "Please configure your OpenAI-compatible endpoint URL"
+                return
+            }
+            guard !model.isEmpty else {
+                error = "Please configure your OpenAI-compatible model name"
+                return
+            }
+            guard !compatibleKey.isEmpty else {
+                error = "Please configure your OpenAI-compatible API key"
+                return
+            }
         }
-
         // Get optional web search keys
         let serperKey = KeychainHelper.load(key: KeychainHelper.serperApiKeyKey) ?? ""
         let jinaKey = KeychainHelper.load(key: KeychainHelper.jinaApiKeyKey) ?? ""
@@ -635,9 +664,11 @@ class ConversationManager: ObservableObject {
         case .openRouter:
             return !stored(KeychainHelper.openRouterApiKeyKey).isEmpty
         case .openAICompatible:
-            return !stored(KeychainHelper.openAICompatibleApiKeyKey).isEmpty
+            return !stored(KeychainHelper.openAICompatibleBaseURLKey).isEmpty
+                && !stored(KeychainHelper.openAICompatibleModelKey).isEmpty
+                && !stored(KeychainHelper.openAICompatibleApiKeyKey).isEmpty
         case .lmStudio:
-            return true
+            return !stored(KeychainHelper.lmStudioModelKey).isEmpty
         }
     }
     

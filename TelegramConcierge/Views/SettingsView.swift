@@ -1666,7 +1666,22 @@ struct SettingsView: View {
     }
     
     private var isFormValid: Bool {
-        !telegramToken.isEmpty && !chatId.isEmpty && !openRouterApiKey.isEmpty
+        let telegramReady = !telegramToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !chatId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let whatsappReady = whatsappEnabled
+            && !whatsappOwnerPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard telegramReady || whatsappReady else { return false }
+
+        switch LLMProvider.fromStoredValue(llmProvider) {
+        case .openRouter:
+            return !openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .lmStudio:
+            return !lmStudioModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .openAICompatible:
+            return !openAICompatibleBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !openAICompatibleModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !openAICompatibleApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     private func normalizedToolSpendLimitValue(_ rawValue: String) -> String {
