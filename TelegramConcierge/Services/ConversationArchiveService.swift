@@ -161,11 +161,6 @@ actor ConversationArchiveService {
         return effort
     }
 
-    private var shouldOmitArchiveTemperature: Bool {
-        guard currentProvider == .openAICompatible else { return false }
-        return isOpenCodeKimiK26Model || isOpenCodeKimiK27CodeModel
-    }
-
     /// Stable first message for all archive-memory LLM requests.
     ///
     /// Keep this byte-stable and free of per-request data. Summary generation,
@@ -1456,7 +1451,6 @@ actor ConversationArchiveService {
             let model: String
             let messages: [Message]
             let max_tokens: Int?
-            let temperature: Double?
             let reasoning: ReasoningConfig?
             let reasoning_effort: String?
             let thinking: ThinkingConfig?
@@ -1526,7 +1520,6 @@ actor ConversationArchiveService {
                 model: model,
                 messages: requestMessages,
                 max_tokens: maxTokens,
-                temperature: shouldOmitArchiveTemperature ? nil : 0.3,
                 reasoning: archiveReasoningConfig,
                 reasoning_effort: archiveReasoningEffort,
                 thinking: archiveThinking,
