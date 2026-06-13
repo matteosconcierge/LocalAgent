@@ -94,6 +94,87 @@ struct ArchivedSummaryItem: Identifiable {
     }
 }
 
+// MARK: - Stable Archive Ordering
+
+private func archiveDateKey(_ date: Date) -> Double {
+    let value = date.timeIntervalSinceReferenceDate
+    return value.isFinite ? value : .greatestFiniteMagnitude
+}
+
+private func archiveDateRangeIsOrderedBefore(
+    lhsStart: Date,
+    lhsEnd: Date,
+    lhsId: UUID,
+    rhsStart: Date,
+    rhsEnd: Date,
+    rhsId: UUID
+) -> Bool {
+    let lhsStartKey = archiveDateKey(lhsStart)
+    let rhsStartKey = archiveDateKey(rhsStart)
+    if lhsStartKey != rhsStartKey { return lhsStartKey < rhsStartKey }
+
+    let lhsEndKey = archiveDateKey(lhsEnd)
+    let rhsEndKey = archiveDateKey(rhsEnd)
+    if lhsEndKey != rhsEndKey { return lhsEndKey < rhsEndKey }
+
+    return lhsId.uuidString < rhsId.uuidString
+}
+
+func archiveChunkIsOrderedBefore(_ lhs: ConversationChunk, _ rhs: ConversationChunk) -> Bool {
+    archiveDateRangeIsOrderedBefore(
+        lhsStart: lhs.startDate,
+        lhsEnd: lhs.endDate,
+        lhsId: lhs.id,
+        rhsStart: rhs.startDate,
+        rhsEnd: rhs.endDate,
+        rhsId: rhs.id
+    )
+}
+
+func archiveMetaSummaryIsOrderedBefore(_ lhs: HistoricalMetaSummary, _ rhs: HistoricalMetaSummary) -> Bool {
+    archiveDateRangeIsOrderedBefore(
+        lhsStart: lhs.startDate,
+        lhsEnd: lhs.endDate,
+        lhsId: lhs.id,
+        rhsStart: rhs.startDate,
+        rhsEnd: rhs.endDate,
+        rhsId: rhs.id
+    )
+}
+
+func archiveSummaryItemIsOrderedBefore(_ lhs: ArchivedSummaryItem, _ rhs: ArchivedSummaryItem) -> Bool {
+    archiveDateRangeIsOrderedBefore(
+        lhsStart: lhs.startDate,
+        lhsEnd: lhs.endDate,
+        lhsId: lhs.id,
+        rhsStart: rhs.startDate,
+        rhsEnd: rhs.endDate,
+        rhsId: rhs.id
+    )
+}
+
+func pendingChunkIsOrderedBefore(_ lhs: PendingChunk, _ rhs: PendingChunk) -> Bool {
+    archiveDateRangeIsOrderedBefore(
+        lhsStart: lhs.startDate,
+        lhsEnd: lhs.endDate,
+        lhsId: lhs.id,
+        rhsStart: rhs.startDate,
+        rhsEnd: rhs.endDate,
+        rhsId: rhs.id
+    )
+}
+
+func pendingMetaSummaryIsOrderedBefore(_ lhs: PendingMetaSummary, _ rhs: PendingMetaSummary) -> Bool {
+    archiveDateRangeIsOrderedBefore(
+        lhsStart: lhs.startDate,
+        lhsEnd: lhs.endDate,
+        lhsId: lhs.id,
+        rhsStart: rhs.startDate,
+        rhsEnd: rhs.endDate,
+        rhsId: rhs.id
+    )
+}
+
 // MARK: - Chunk Index (persisted list of all chunks)
 
 struct ChunkIndex: Codable {
@@ -122,7 +203,7 @@ struct ChunkIndex: Codable {
 
     /// Get chunks ordered by date (oldest first)
     var orderedChunks: [ConversationChunk] {
-        chunks.sorted { $0.startDate < $1.startDate }
+        chunks.sorted(by: archiveChunkIsOrderedBefore)
     }
     
     /// Get the most recent N chunks (newest last)
@@ -132,7 +213,7 @@ struct ChunkIndex: Codable {
     
     /// Get temporary chunks that might be ready for consolidation
     var temporaryChunks: [ConversationChunk] {
-        chunks.filter { $0.type == .temporary }.sorted { $0.startDate < $1.startDate }
+        chunks.filter { $0.type == .temporary }.sorted(by: archiveChunkIsOrderedBefore)
     }
 }
 

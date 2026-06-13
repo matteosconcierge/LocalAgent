@@ -213,7 +213,7 @@ actor ConversationArchiveService {
             let currentConversationContext = defaultContext.currentConversationContext
 
             // Recover oldest-first so summaries can build on each other naturally.
-            let pendingChunks = pendingIndex.pendingChunks.sorted { $0.startDate < $1.startDate }
+            let pendingChunks = pendingIndex.pendingChunks.sorted(by: pendingChunkIsOrderedBefore)
 
             for pending in pendingChunks {
                 do {
@@ -411,7 +411,7 @@ actor ConversationArchiveService {
         // Get last N consolidated chunks
         let consolidatedChunks = chunkIndex.chunks
             .filter { $0.type == .consolidated }
-            .sorted { $0.startDate < $1.startDate }
+            .sorted(by: archiveChunkIsOrderedBefore)
             .suffix(count)
         
         // Get ALL temporary chunks (recent overflow not yet consolidated)
@@ -419,7 +419,7 @@ actor ConversationArchiveService {
         
         // Combine and sort chronologically
         let combined = Array(consolidatedChunks) + temporaryChunks
-        return combined.sorted { $0.startDate < $1.startDate }
+        return combined.sorted(by: archiveChunkIsOrderedBefore)
     }
 
     /// Get the prompt-facing archived history timeline.
@@ -431,29 +431,19 @@ actor ConversationArchiveService {
         let chunksById = Dictionary(uniqueKeysWithValues: chunkIndex.chunks.map { ($0.id, $0) })
         let consolidatedChunks = chunkIndex.chunks
             .filter { $0.type == .consolidated }
-            .sorted { $0.startDate < $1.startDate }
+            .sorted(by: archiveChunkIsOrderedBefore)
         let recentConsolidatedChunks = Array(consolidatedChunks.suffix(count))
         let historicalConsolidatedChunks = Array(consolidatedChunks.dropLast(min(count, consolidatedChunks.count)))
         let temporaryChunks = chunkIndex.temporaryChunks
 
         let visibleMetaSummaries = Array(
             chunkIndex.historicalMetaSummaries
-                .sorted { lhs, rhs in
-                    if lhs.startDate != rhs.startDate {
-                        return lhs.startDate < rhs.startDate
-                    }
-                    return lhs.endDate < rhs.endDate
-                }
+                .sorted(by: archiveMetaSummaryIsOrderedBefore)
                 .suffix(maxVisibleMetaSummaryCount)
         )
 
         let metaItems = visibleMetaSummaries
-            .sorted { lhs, rhs in
-                if lhs.startDate != rhs.startDate {
-                    return lhs.startDate < rhs.startDate
-                }
-                return lhs.endDate < rhs.endDate
-            }
+            .sorted(by: archiveMetaSummaryIsOrderedBefore)
             .map { meta -> ArchivedSummaryItem in
                 let childChunks = meta.childChunkIds.compactMap { chunksById[$0] }
                 let tokenCount = childChunks.reduce(0) { $0 + $1.tokenCount }
@@ -516,12 +506,8 @@ actor ConversationArchiveService {
             )
         }
 
-        return (metaItems + uncoveredHistoricalItems + chunkItems + temporaryItems).sorted { lhs, rhs in
-            if lhs.startDate != rhs.startDate {
-                return lhs.startDate < rhs.startDate
-            }
-            return lhs.endDate < rhs.endDate
-        }
+        return (metaItems + uncoveredHistoricalItems + chunkItems + temporaryItems)
+            .sorted(by: archiveSummaryItemIsOrderedBefore)
     }
     
     /// Get all chunk summaries (for deep search)
@@ -774,12 +760,7 @@ actor ConversationArchiveService {
             }
         }
 
-        desiredSummaries.sort { lhs, rhs in
-            if lhs.startDate != rhs.startDate {
-                return lhs.startDate < rhs.startDate
-            }
-            return lhs.endDate < rhs.endDate
-        }
+        desiredSummaries.sort(by: archiveMetaSummaryIsOrderedBefore)
 
         if historicalMetaSummariesDiffer(existingSummaries, desiredSummaries) {
             chunkIndex.historicalMetaSummaries = desiredSummaries
@@ -860,7 +841,7 @@ actor ConversationArchiveService {
 
         let chunksById = Dictionary(uniqueKeysWithValues: chunkIndex.chunks.map { ($0.id, $0) })
 
-        for pending in pendingMetaIndex.pendingMetaSummaries.sorted(by: { $0.startDate < $1.startDate }) {
+        for pending in pendingMetaIndex.pendingMetaSummaries.sorted(by: pendingMetaSummaryIsOrderedBefore) {
             let signature = historicalMetaSummarySignature(kind: pending.kind, childChunkIds: pending.childChunkIds)
 
             if chunkIndex.historicalMetaSummaries.contains(where: {
@@ -877,7 +858,7 @@ actor ConversationArchiveService {
             }
 
             let sourceChunks = pending.childChunkIds.compactMap { chunksById[$0] }
-                .sorted { $0.startDate < $1.startDate }
+                .sorted(by: archiveChunkIsOrderedBefore)
             guard sourceChunks.count == pending.childChunkIds.count else {
                 print("[ArchiveService] Pending meta-summary \(pending.id.uuidString.prefix(8))... is missing source chunks, dropping it")
                 clearPendingMetaSummary(signature: signature)
@@ -917,12 +898,7 @@ actor ConversationArchiveService {
                 historicalMetaSummarySignature(kind: $0.kind, childChunkIds: $0.childChunkIds) == signature
             }
             chunkIndex.historicalMetaSummaries.append(completed)
-            chunkIndex.historicalMetaSummaries.sort {
-                if $0.startDate != $1.startDate {
-                    return $0.startDate < $1.startDate
-                }
-                return $0.endDate < $1.endDate
-            }
+            chunkIndex.historicalMetaSummaries.sort(by: archiveMetaSummaryIsOrderedBefore)
             saveIndex()
             clearPendingMetaSummary(signature: signature)
             print("[ArchiveService] Recovered pending meta-summary \(pending.id.uuidString.prefix(8))...")
@@ -1305,7 +1281,7 @@ actor ConversationArchiveService {
     ) -> [(kind: HistoricalMetaSummary.MetaSummaryKind, chunks: [ConversationChunk])] {
         let consolidatedChunks = chunkIndex.chunks
             .filter { $0.type == .consolidated }
-            .sorted { $0.startDate < $1.startDate }
+            .sorted(by: archiveChunkIsOrderedBefore)
         let historicalCount = max(0, consolidatedChunks.count - recentConsolidatedCount)
         let historicalChunks = Array(consolidatedChunks.prefix(historicalCount))
 
