@@ -17,6 +17,7 @@ class ConversationManager: ObservableObject {
     private let archiveService = ConversationArchiveService()
     
     private var pollingTask: Task<Void, Never>?
+    private var archiveRecoveryTask: Task<Void, Never>?
     private var activeProcessingTask: Task<Void, Never>?
     private var activeRunId: UUID?
 
@@ -510,14 +511,15 @@ class ConversationManager: ObservableObject {
             documentsDirectory: documentsDirectory
         )
         
-        // Configure archive service and recover any pending chunks from previous crash
+        // Configure archive service. Pending recovery can call the model and must
+        // not block startup; otherwise a stale archive failure prevents listening.
         await archiveService.configure(apiKey: apiKey)
         let recoveryChunkSummaries = await archiveService.getPromptSummaryItems(recentConsolidatedCount: 5)
         let recoveryContext = buildSummarizationContext(
             chunkSummaries: recoveryChunkSummaries,
             currentMessages: messages
         )
-        await archiveService.recoverPendingChunks(defaultContext: recoveryContext)
+        scheduleArchiveRecovery(defaultContext: recoveryContext)
         
         // Google Workspace via `gws` CLI — single source of truth for ambient
         // inbox + calendar awareness. Replaces IMAP (EmailService) and Gmail-API
@@ -547,6 +549,17 @@ class ConversationManager: ObservableObject {
         }
         
         error = nil
+    }
+
+    private func scheduleArchiveRecovery(defaultContext: SummarizationContext) {
+        guard archiveRecoveryTask == nil else { return }
+        let archiveService = self.archiveService
+        archiveRecoveryTask = Task { [weak self] in
+            await archiveService.recoverPendingChunks(defaultContext: defaultContext)
+            await MainActor.run {
+                self?.archiveRecoveryTask = nil
+            }
+        }
     }
     
     // MARK: - Polling Control
