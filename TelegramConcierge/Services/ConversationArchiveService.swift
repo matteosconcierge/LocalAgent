@@ -116,6 +116,24 @@ actor ConversationArchiveService {
         }
     }
 
+    private var usesOpenCodeReasoningContent: Bool {
+        guard currentProvider == .openAICompatible else { return false }
+        let normalized = model.lowercased()
+        return normalized.contains("kimi-k2.")
+            || normalized.contains("kimi-k2p")
+            || normalized.contains("deepseek-v4-pro")
+            || normalized.contains("glm-5.1")
+            || normalized.contains("minimax-")
+    }
+
+    private var openCodeThinkingType: String? {
+        guard usesOpenCodeReasoningContent else { return nil }
+        let normalized = model.lowercased()
+        if normalized.contains("glm-5.1") { return nil }
+        if normalized.contains("minimax-") { return "adaptive" }
+        return "enabled"
+    }
+
     /// Stable first message for all archive-memory LLM requests.
     ///
     /// Keep this byte-stable and free of per-request data. Summary generation,
@@ -237,7 +255,8 @@ actor ConversationArchiveService {
                         currentConversationContext: currentConversationContext
                     )
                     
-                    // Generate summary (with infinite retry)
+                    // Generate summary with bounded retry. Recovery runs at startup,
+                    // so it must never loop forever and keep the agent from settling.
                     var summary: String? = nil
                     var retryCount = 0
                     while summary == nil {
@@ -250,6 +269,20 @@ actor ConversationArchiveService {
                             )
                         } catch {
                             retryCount += 1
+                            if retryCount >= 3 {
+                                let conversationText = await formatMessagesForSummary(messages)
+                                summary = """
+                                [Recovery fallback summary]
+                                LocalAgent could not summarize this recovered archive chunk after \(retryCount) attempts: \(error).
+                                Raw archive file: \(pending.rawContentFileName)
+                                Period: \(formatDateRange(pending.startDate, pending.endDate))
+                                Messages: \(pending.messageCount)
+
+                                Preview:
+                                \(conversationText.prefix(4000))
+                                """
+                                break
+                            }
                             let delay = min(2.0 * pow(2.0, Double(min(retryCount - 1, 5))), 60.0)
                             print("[ArchiveService] Recovery summary failed (attempt \(retryCount)): \(error). Retrying in \(Int(delay))s...")
                             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -1387,12 +1420,15 @@ actor ConversationArchiveService {
         struct Request: Encodable {
             struct Message: Encodable { let role: String; let content: String }
             struct ReasoningConfig: Encodable { let effort: String }
+            struct ThinkingConfig: Encodable { let type: String }
             let model: String
             let messages: [Message]
             let max_tokens: Int?
             let temperature: Double
             let reasoning: ReasoningConfig?
             let reasoning_effort: String?
+            let thinking: ThinkingConfig?
+            let reasoning_history: String?
         }
         
         struct Response: Decodable {
@@ -1421,20 +1457,34 @@ actor ConversationArchiveService {
         requestMessages.append(.init(role: "system", content: systemPrompt))
         requestMessages.append(.init(role: "user", content: userPrompt))
 
-        // OpenRouter uses the `reasoning` object; OpenAI-Compatible uses the standard
-        // top-level `reasoning_effort` string. Local (lmStudio) sends neither.
+        // OpenRouter uses the `reasoning` object. OpenAI-compatible endpoints use
+        // the standard top-level `reasoning_effort`, except OpenCode reasoning
+        // models such as Kimi K2.x that expect a Fireworks-style `thinking` toggle.
         let archiveReasoningConfig: Request.ReasoningConfig?
         let archiveReasoningEffort: String?
+        let archiveThinking: Request.ThinkingConfig?
+        let archiveReasoningHistory: String?
         switch currentProvider {
         case .openRouter:
             archiveReasoningConfig = reasoningEffort.map { .init(effort: $0) }
             archiveReasoningEffort = nil
+            archiveThinking = nil
+            archiveReasoningHistory = nil
         case .openAICompatible:
             archiveReasoningConfig = nil
-            archiveReasoningEffort = reasoningEffort
+            if let thinkingType = openCodeThinkingType {
+                archiveReasoningEffort = nil
+                archiveThinking = .init(type: thinkingType)
+            } else {
+                archiveReasoningEffort = reasoningEffort
+                archiveThinking = nil
+            }
+            archiveReasoningHistory = usesOpenCodeReasoningContent ? "preserved" : nil
         case .lmStudio:
             archiveReasoningConfig = nil
             archiveReasoningEffort = nil
+            archiveThinking = nil
+            archiveReasoningHistory = nil
         }
 
         for attempt in 0...4 {
@@ -1444,7 +1494,9 @@ actor ConversationArchiveService {
                 max_tokens: maxTokens,
                 temperature: 0.3,
                 reasoning: archiveReasoningConfig,
-                reasoning_effort: archiveReasoningEffort
+                reasoning_effort: archiveReasoningEffort,
+                thinking: archiveThinking,
+                reasoning_history: archiveReasoningHistory
             )
 
             var request = URLRequest(url: baseURL)
