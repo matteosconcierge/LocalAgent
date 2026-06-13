@@ -148,7 +148,9 @@ class ConversationManager: ObservableObject {
     func updateWhatsAppChannelRegistration() async {
         if WhatsAppChannelService.shared.isEnabled {
             channels[.whatsapp] = WhatsAppChannelService.shared
-            await WhatsAppChannelService.shared.startIfEnabled()
+            Task { @MainActor in
+                await WhatsAppChannelService.shared.startIfEnabled()
+            }
         } else {
             channels.removeValue(forKey: .whatsapp)
             WhatsAppChannelService.shared.stop()

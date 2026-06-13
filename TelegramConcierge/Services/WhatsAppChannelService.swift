@@ -334,11 +334,61 @@ final class WhatsAppChannelService: ObservableObject {
         proc.standardError = out
         proc.standardInput = FileHandle.nullDevice
 
-        try proc.run()
-        let result: Int32 = await withCheckedContinuation { continuation in
-            proc.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+        let outputQueue = DispatchQueue(label: "localagent.whatsapp.npm-output")
+        var outputTail = ""
+        out.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            outputQueue.sync {
+                outputTail = String((outputTail + text).suffix(4000))
+            }
         }
-        let output = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+
+        let exitStream = AsyncStream<Int32> { continuation in
+            proc.terminationHandler = {
+                continuation.yield($0.terminationStatus)
+                continuation.finish()
+            }
+        }
+
+        let result: Int32 = try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: Int32.self) { group in
+                group.addTask {
+                    var iterator = exitStream.makeAsyncIterator()
+                    return await iterator.next() ?? -1
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: 120_000_000_000)
+                    if proc.isRunning {
+                        proc.terminate()
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+                            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                        }
+                    }
+                    throw WhatsAppError.timeout
+                }
+
+                try proc.run()
+                guard let result = try await group.next() else {
+                    throw WhatsAppError.timeout
+                }
+                group.cancelAll()
+                return result
+            }
+        } onCancel: {
+            if proc.isRunning { proc.terminate() }
+        }
+
+        proc.terminationHandler = nil
+        out.fileHandleForReading.readabilityHandler = nil
+        let remaining = out.fileHandleForReading.availableData
+        if !remaining.isEmpty, let text = String(data: remaining, encoding: .utf8) {
+            outputQueue.sync {
+                outputTail = String((outputTail + text).suffix(4000))
+            }
+        }
+        let output = outputQueue.sync { outputTail }
+
         guard result == 0 else {
             throw WhatsAppError.bridgeMissing("npm install failed (\(result)): \(output.suffix(400))")
         }
