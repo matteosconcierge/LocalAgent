@@ -551,7 +551,7 @@ class ConversationManager: ObservableObject {
         error = nil
     }
 
-    private func scheduleArchiveRecovery(defaultContext: SummarizationContext) {
+    private func scheduleArchiveRecovery(defaultContext: ConversationArchiveService.SummarizationContext) {
         guard archiveRecoveryTask == nil else { return }
         let archiveService = self.archiveService
         archiveRecoveryTask = Task { [weak self] in
