@@ -28,6 +28,7 @@ actor ConversationArchiveService {
     private let summaryMaxCharacters = 10_000
     private let chunksToConsolidate = 4      // 4 × chunk_size = consolidatedChunkSize
     private let consolidationTriggerCount = 6 // Trigger at 6 temps, leaving 2 as buffer
+    private let consolidationRetryLimit = 3
     
     // Archive LLM config
     private var currentProvider: LLMProvider {
@@ -249,6 +250,8 @@ actor ConversationArchiveService {
     /// Called on startup to resume any pending chunks from previous crash.
     /// Uses the provided summarization context so recovery summaries preserve continuity.
     func recoverPendingChunks(defaultContext: SummarizationContext = .empty) async {
+        var recoveredPendingChunks = false
+
         if !pendingIndex.pendingChunks.isEmpty {
             print("[ArchiveService] Found \(pendingIndex.pendingChunks.count) pending chunk(s) from previous session, recovering...")
 
@@ -329,6 +332,7 @@ actor ConversationArchiveService {
                     )
                     
                     chunkIndex.chunks.append(chunk)
+                    recoveredPendingChunks = true
                     print("[ArchiveService] Recovered pending chunk \(pending.id.uuidString.prefix(8))...")
                 } catch {
                     print("[ArchiveService] Failed to recover pending chunk \(pending.id): \(error)")
@@ -341,9 +345,12 @@ actor ConversationArchiveService {
             saveIndex()
         }
 
-        // Check if consolidation is needed before recovering meta summaries,
-        // so the historical consolidated set is up to date.
-        await checkAndConsolidate()
+        // If crash recovery created new temporary chunks, quietly settle any
+        // resulting backlog. Do not run general archive maintenance on every
+        // startup; that can make the first live prompt wait behind old work.
+        if recoveredPendingChunks {
+            await checkAndConsolidate(notifyStatus: false)
+        }
         await recoverPendingMetaSummaries()
     }
     
@@ -673,22 +680,39 @@ actor ConversationArchiveService {
     
     // MARK: - Consolidation
     
-    private func checkAndConsolidate() async {
-        let temps = chunkIndex.temporaryChunks
+    private func checkAndConsolidate(notifyStatus: Bool = true) async {
+        while chunkIndex.temporaryChunks.count >= consolidationTriggerCount {
+            let toConsolidate = Array(chunkIndex.temporaryChunks.prefix(chunksToConsolidate))
+            var completed = false
 
-        if temps.count >= consolidationTriggerCount {
-            let toConsolidate = Array(temps.prefix(chunksToConsolidate))
+            for attempt in 1...consolidationRetryLimit {
+                do {
+                    if notifyStatus {
+                        onStatusNotification?("🧠 Consolidating memory chunks...")
+                    }
+                    try await consolidateChunks(toConsolidate, notifyStatus: notifyStatus)
+                    completed = true
+                    break
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if attempt >= consolidationRetryLimit {
+                        print("[ArchiveService] Consolidation failed after \(attempt) attempt(s): \(error)")
+                    } else {
+                        let delay = min(2.0 * pow(2.0, Double(attempt - 1)), 30.0)
+                        print("[ArchiveService] Consolidation failed (attempt \(attempt)): \(error). Retrying in \(Int(delay))s...")
+                        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    }
+                }
+            }
 
-            do {
-                onStatusNotification?("🧠 Consolidating memory chunks...")
-                try await consolidateChunks(toConsolidate)
-            } catch {
-                print("[ArchiveService] Consolidation failed: \(error)")
+            guard completed else {
+                break
             }
         }
     }
     
-    private func consolidateChunks(_ chunks: [ConversationChunk]) async throws {
+    private func consolidateChunks(_ chunks: [ConversationChunk], notifyStatus: Bool = true) async throws {
         guard chunks.count == chunksToConsolidate else { return }
         
         let consolidatedId = UUID()
@@ -706,11 +730,8 @@ actor ConversationArchiveService {
         
         let totalTokens = allMessages.reduce(0) { $0 + estimateTokens(for: $1) }
         
-        // Save consolidated raw content
         let fileName = "\(consolidatedId.uuidString).json"
         let fileURL = archiveFolder.appendingPathComponent(fileName)
-        let data = try JSONEncoder().encode(allMessages)
-        try data.write(to: fileURL)
         
         // Build rich chronological context for consolidation
         // 1. Summaries of chunks BEFORE the ones being consolidated (for historical context)
@@ -762,6 +783,11 @@ actor ConversationArchiveService {
             summary: summary,
             rawContentFileName: fileName
         )
+
+        // Save consolidated raw content only after summary generation succeeds.
+        // If the model call fails, retries should not leave orphan archive files.
+        let data = try JSONEncoder().encode(allMessages)
+        try data.write(to: fileURL)
         
         // Remove temporary chunks and their files
         for chunk in chunks {
@@ -785,7 +811,9 @@ actor ConversationArchiveService {
         // Restructure user context at consolidation time (~every 4 chunks).
         // After several append-only additions, the context may have duplicates or could
         // benefit from reorganization. This does a full intelligent merge.
-        onStatusNotification?("🧠 Reorganizing user context...")
+        if notifyStatus {
+            onStatusNotification?("🧠 Reorganizing user context...")
+        }
         await restructureUserContext()
     }
 
