@@ -1510,7 +1510,7 @@ class ConversationManager: ObservableObject {
             let turnMs = Int(Date().timeIntervalSince(turnStartedAt) * 1000)
             DebugTelemetry.log(.turnEnd, summary: "turn complete", durationMs: turnMs)
             statusMessage = "Listening... (Last check: \(formattedTime()))"
-        } catch is CancellationError {
+        } catch let caught where Self.isCancellation(caught) {
             ToolExecutor.clearPendingToolOutputs()
             DebugTelemetry.log(.turnCancelled, summary: "turn cancelled")
             if activeRunId == runId {
@@ -1566,6 +1566,17 @@ class ConversationManager: ObservableObject {
         }
     }
     
+    /// True for any error representing user/Task cancellation (/stop). URLSession
+    /// surfaces cancellation of an in-flight request as `URLError.cancelled`
+    /// rather than `CancellationError`, so both must route to the salvage path —
+    /// otherwise stopping while the model is generating discards the turn's
+    /// partial tool interactions instead of preserving them in history.
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
+    }
+
     private func commandToken(from text: String) -> String {
         let firstToken = text
             .trimmingCharacters(in: .whitespacesAndNewlines)

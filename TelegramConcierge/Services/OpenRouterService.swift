@@ -341,6 +341,14 @@ actor OpenRouterService {
                 return (data, httpResponse)
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                // Task cancellation (/stop) interrupting an in-flight request
+                // surfaces as URLError.cancelled, NOT CancellationError. Normalize
+                // it so the caller's cancellation handling — which salvages the
+                // partial tool interactions of the interrupted turn — triggers
+                // instead of treating this as a generic turn failure that discards
+                // them.
+                throw CancellationError()
             } catch let error as OpenRouterError {
                 throw error
             } catch {
