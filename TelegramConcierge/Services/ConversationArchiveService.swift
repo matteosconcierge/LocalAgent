@@ -123,8 +123,12 @@ actor ConversationArchiveService {
         return normalized.contains("kimi-k2.")
             || normalized.contains("kimi-k2p")
             || normalized.contains("deepseek-v4-pro")
-            || normalized.contains("glm-5.1")
+            || isOpenCodeGLMReasoningModel(normalized)
             || normalized.contains("minimax-")
+    }
+
+    private func isOpenCodeGLMReasoningModel(_ normalizedModel: String) -> Bool {
+        normalizedModel.contains("glm-5.1") || normalizedModel.contains("glm-5.2")
     }
 
     private var openCodeThinkingType: String? {
@@ -132,7 +136,7 @@ actor ConversationArchiveService {
               normalizedOpenCodeReasoningEffort == nil else { return nil }
         let normalized = model.lowercased()
         if isOpenCodeKimiK27CodeModel { return nil }
-        if normalized.contains("glm-5.1") { return nil }
+        if isOpenCodeGLMReasoningModel(normalized) { return nil }
         if normalized.contains("minimax-") { return "adaptive" }
         return "enabled"
     }

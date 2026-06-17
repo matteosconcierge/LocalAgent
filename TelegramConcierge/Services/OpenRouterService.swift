@@ -83,8 +83,12 @@ actor OpenRouterService {
         return normalized.contains("kimi-k2.")
             || normalized.contains("kimi-k2p")
             || normalized.contains("deepseek-v4-pro")
-            || normalized.contains("glm-5.1")
+            || Self.isOpenCodeGLMReasoningModel(normalized)
             || normalized.contains("minimax-")
+    }
+
+    private static func isOpenCodeGLMReasoningModel(_ normalizedModel: String) -> Bool {
+        normalizedModel.contains("glm-5.1") || normalizedModel.contains("glm-5.2")
     }
 
     private static func isOpenCodeMiniMaxModel(_ model: String) -> Bool {
@@ -124,10 +128,10 @@ actor OpenRouterService {
         // Kimi K2.7 Code always emits reasoning_content and rejects disabled/adaptive
         // thinking; official guidance is to omit `thinking`.
         if Self.isOpenCodeKimiK27CodeModel(model) { return nil }
-        // OpenCode Go returned an internal server error when GLM 5.1 received
+        // OpenCode Go returned an internal server error when GLM received
         // both `thinking` and `reasoning_effort`; `reasoning_effort` alone still
         // returns `reasoning_content` for GLM.
-        if normalized.contains("glm-5.1") { return nil }
+        if Self.isOpenCodeGLMReasoningModel(normalized) { return nil }
         // MiniMax rejects Fireworks/Kimi's `enabled` value and accepts
         // `adaptive`/`disabled`; adaptive returns inline <think> blocks.
         if normalized.contains("minimax-") { return "adaptive" }
