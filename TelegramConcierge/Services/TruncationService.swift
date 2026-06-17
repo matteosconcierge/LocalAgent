@@ -149,7 +149,13 @@ enum TruncationService {
             for line in lines {
                 let lineBytes = Data(line.utf8).count + (out.isEmpty ? 0 : 1)
                 if out.count >= maxLines { break }
-                if bytes + lineBytes > maxBytes { hitBytes = true; break }
+                if bytes + lineBytes > maxBytes {
+                    hitBytes = true
+                    if out.isEmpty {
+                        out.append(clipUTF8(String(line), maxBytes: maxBytes, fromEnd: false))
+                    }
+                    break
+                }
                 out.append(String(line))
                 bytes += lineBytes
             }
@@ -162,7 +168,13 @@ enum TruncationService {
             for line in lines.reversed() {
                 let lineBytes = Data(line.utf8).count + (out.isEmpty ? 0 : 1)
                 if out.count >= maxLines { break }
-                if bytes + lineBytes > maxBytes { hitBytes = true; break }
+                if bytes + lineBytes > maxBytes {
+                    hitBytes = true
+                    if out.isEmpty {
+                        out.insert(clipUTF8(String(line), maxBytes: maxBytes, fromEnd: true), at: 0)
+                    }
+                    break
+                }
                 out.insert(String(line), at: 0)
                 bytes += lineBytes
             }
@@ -190,6 +202,31 @@ enum TruncationService {
         case .tail:
             return "...\(removed) truncated...\n\n\(hint)\n\n\(preview)"
         }
+    }
+
+    private static func clipUTF8(_ text: String, maxBytes: Int, fromEnd: Bool) -> String {
+        let bytes = Array(text.utf8)
+        guard bytes.count > maxBytes else { return text }
+        guard maxBytes > 0 else { return "" }
+
+        if fromEnd {
+            var start = max(0, bytes.count - maxBytes)
+            while start < bytes.count {
+                if let clipped = String(bytes: bytes[start..<bytes.count], encoding: .utf8) {
+                    return clipped
+                }
+                start += 1
+            }
+        } else {
+            var end = min(maxBytes, bytes.count)
+            while end > 0 {
+                if let clipped = String(bytes: bytes[0..<end], encoding: .utf8) {
+                    return clipped
+                }
+                end -= 1
+            }
+        }
+        return ""
     }
 
     private static func isScalarJSONValue(_ value: Any) -> Bool {

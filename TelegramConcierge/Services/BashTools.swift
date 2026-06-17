@@ -231,16 +231,6 @@ enum BashTools {
         return KeychainHelper.resolveServiceKeyEnv(mapping)
     }
 
-    private static func truncate(text: String) -> (String, Bool) {
-        let data = Data(text.utf8)
-        if data.count <= outputCapBytes {
-            return (text, false)
-        }
-        let trimmed = data.prefix(outputCapBytes)
-        let text = (String(data: trimmed, encoding: .utf8) ?? "") + "\n… [output capped at \(outputCapBytes) bytes]"
-        return (text, true)
-    }
-
     private static func jsonError(_ message: String) -> String {
         jsonString(["error": message])
     }
