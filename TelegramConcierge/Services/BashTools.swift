@@ -15,7 +15,7 @@ enum BashTools {
 
     static let foregroundDefaultTimeoutMs: Int = 120_000
     static let foregroundMaxTimeoutMs: Int = 600_000
-    static let outputCapBytes = 30_000
+    static let outputCapBytes = 30_000  // Legacy cap — now used as a pre-check before TruncationService kicks in
 
     struct OpResult {
         let content: String
@@ -88,8 +88,10 @@ enum BashTools {
         let stderrData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
         let stdoutRaw = String(data: stdoutData, encoding: .utf8) ?? ""
         let stderrRaw = String(data: stderrData, encoding: .utf8) ?? ""
-        let (stdoutText, stdoutTruncated) = truncate(text: redactor.redact(stdoutRaw))
-        let (stderrText, stderrTruncated) = truncate(text: redactor.redact(stderrRaw))
+        let stdoutRedacted = redactor.redact(stdoutRaw)
+        let stderrRedacted = redactor.redact(stderrRaw)
+        let (stdoutText, stdoutTruncated, _) = TruncationService.truncate(stdoutRedacted)
+        let (stderrText, stderrTruncated, _) = TruncationService.truncate(stderrRedacted)
 
         return OpResult(content: jsonString([
             "success": !timedOut,
@@ -145,8 +147,8 @@ enum BashTools {
         }
         let redactor = SecretRedactor()
         let newStdout = snapshot.stdout.suffixFromByte(since)
-        let (outText, outTrunc) = truncate(text: newStdout)
-        let (errText, errTrunc) = truncate(text: snapshot.stderr)
+        let (outText, outTrunc, _) = TruncationService.truncate(newStdout)
+        let (errText, errTrunc, _) = TruncationService.truncate(snapshot.stderr)
         var payload: [String: Any] = [
             "success": true,
             "handle": handle,

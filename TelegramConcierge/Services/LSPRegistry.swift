@@ -169,7 +169,8 @@ actor LSPRegistry {
                 payload["references_truncated"] = true
                 payload["references_total"] = total
             }
-            return jsonString(payload)
+            let (truncJson, _, _) = TruncationService.truncateJSONPayload(payload)
+            return truncJson
         } catch {
             return jsonError("references failed: \(error)")
         }
@@ -200,7 +201,8 @@ actor LSPRegistry {
                 payload["truncated"] = true
                 payload["total_symbols"] = total
             }
-            return jsonString(payload)
+            let (truncJson, _, _) = TruncationService.truncateJSONPayload(payload)
+            return truncJson
         } catch {
             return jsonError("document_symbols failed: \(error)")
         }
@@ -238,7 +240,8 @@ actor LSPRegistry {
                 payload["truncated"] = true
                 payload["total_symbols"] = total
             }
-            return jsonString(payload)
+            let (truncJson, _, _) = TruncationService.truncateJSONPayload(payload)
+            return truncJson
         } catch {
             return jsonError("workspace_symbols failed: \(error)")
         }
