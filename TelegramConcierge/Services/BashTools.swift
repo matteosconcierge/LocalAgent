@@ -90,8 +90,8 @@ enum BashTools {
         let stderrRaw = String(data: stderrData, encoding: .utf8) ?? ""
         let stdoutRedacted = redactor.redact(stdoutRaw)
         let stderrRedacted = redactor.redact(stderrRaw)
-        let (stdoutText, stdoutTruncated, _) = TruncationService.truncate(stdoutRedacted)
-        let (stderrText, stderrTruncated, _) = TruncationService.truncate(stderrRedacted)
+        let (stdoutText, stdoutTruncated, _) = TruncationService.truncate(stdoutRedacted, direction: .tail)
+        let (stderrText, stderrTruncated, _) = TruncationService.truncate(stderrRedacted, direction: .tail)
 
         return OpResult(content: jsonString([
             "success": !timedOut,
@@ -147,8 +147,8 @@ enum BashTools {
         }
         let redactor = SecretRedactor()
         let newStdout = snapshot.stdout.suffixFromByte(since)
-        let (outText, outTrunc, _) = TruncationService.truncate(newStdout)
-        let (errText, errTrunc, _) = TruncationService.truncate(snapshot.stderr)
+        let (outText, outTrunc, _) = TruncationService.truncate(newStdout, direction: .tail)
+        let (errText, errTrunc, _) = TruncationService.truncate(snapshot.stderr, direction: .tail)
         var payload: [String: Any] = [
             "success": true,
             "handle": handle,
