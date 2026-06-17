@@ -270,7 +270,9 @@ enum DiscoveryTools {
                 "total_matches": totalMatches
             ]
             if !totalExact { payload["total_is_lower_bound"] = true }
-            return OpResult(content: jsonString(payload))
+            let json = jsonString(payload)
+            let (truncJson, _, _) = TruncationService.truncate(json)
+            return OpResult(content: truncJson)
         }
     }
 
@@ -506,7 +508,7 @@ enum DiscoveryTools {
             }
         }
 
-        return OpResult(content: jsonString([
+        let json = jsonString([
             "success": true,
             "backend": "native",
             "mode": "content",
@@ -515,7 +517,9 @@ enum DiscoveryTools {
             "matches": matches,
             "match_count": appendedMatches,
             "truncated": truncated
-        ]))
+        ])
+        let (truncJson, _, _) = TruncationService.truncate(json)
+        return OpResult(content: truncJson)
     }
 
     // MARK: - glob

@@ -43,6 +43,7 @@
 		AGTURNOVR0123456789ABCD1A /* AgentTurnOverrides.swift in Sources */ = {isa = PBXBuildFile; fileRef = AGTURNOVR0123456789ABCD1B /* AgentTurnOverrides.swift */; };
 		APPLYPATCH0123456789AB1A /* ApplyPatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = APPLYPATCH0123456789AB1B /* ApplyPatch.swift */; };
 		BASHTOOLS0123456789AB1A /* BashTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = BASHTOOLS0123456789AB1B /* BashTools.swift */; };
+		TRUNCTRUNCTRUNCTRUNCTRU2 /* TruncationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = TRUNCTRUNCTRUNCTRUNCTRU1 /* TruncationService.swift */; };
 		BUNDSKILLS0123456789AB01A /* Resources/BundledSkills in Resources */ = {isa = PBXBuildFile; fileRef = BUNDSKILLS0123456789AB01B /* Resources/BundledSkills */; };
 		WABRIDGE00123456789AB01A /* Resources/WhatsAppBridge in Resources */ = {isa = PBXBuildFile; fileRef = WABRIDGE00123456789AB01B /* Resources/WhatsAppBridge */; };
 		C2B87AA65DC778516C459184 /* ConversationArchiveModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 788EABC6659EB6C669DBACA3 /* ConversationArchiveModels.swift */; };
@@ -121,6 +122,7 @@
 		APPLYPATCH0123456789AB1B /* ApplyPatch.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ApplyPatch.swift; sourceTree = "<group>"; };
 		BADE3E4558F8DFD065AE6A26 /* DocumentModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DocumentModels.swift; sourceTree = "<group>"; };
 		BASHTOOLS0123456789AB1B /* BashTools.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BashTools.swift; sourceTree = "<group>"; };
+		TRUNCTRUNCTRUNCTRUNCTRU1 /* TruncationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TruncationService.swift; sourceTree = "<group>"; };
 		BUNDSKILLS0123456789AB01B /* Resources/BundledSkills */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/BundledSkills; sourceTree = "<group>"; };
 		WABRIDGE00123456789AB01B /* Resources/WhatsAppBridge */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/WhatsAppBridge; sourceTree = "<group>"; };
 		CONTACT01234567890ABCDEF2 /* Contact.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Contact.swift; sourceTree = "<group>"; };
@@ -254,6 +256,7 @@
 				APPLYPATCH0123456789AB1B /* ApplyPatch.swift */,
 				DISCOVERY0123456789AB1B /* DiscoveryTools.swift */,
 				BASHTOOLS0123456789AB1B /* BashTools.swift */,
+				TRUNCTRUNCTRUNCTRUNCTRU1 /* TruncationService.swift */,
 				TOOLEXECFS0123456789AB1B /* ToolExecutor+Filesystem.swift */,
 				SUBAGNTTYP0123456789AB1B /* SubagentTypes.swift */,
 				SUBAGNTRUN0123456789AB1B /* SubagentRunner.swift */,
@@ -446,6 +449,7 @@
 				APPLYPATCH0123456789AB1A /* ApplyPatch.swift in Sources */,
 				DISCOVERY0123456789AB1A /* DiscoveryTools.swift in Sources */,
 				BASHTOOLS0123456789AB1A /* BashTools.swift in Sources */,
+				TRUNCTRUNCTRUNCTRUNCTRU2 /* TruncationService.swift in Sources */,
 				TOOLEXECFS0123456789AB1A /* ToolExecutor+Filesystem.swift in Sources */,
 				SUBAGNTTYP0123456789AB1A /* SubagentTypes.swift in Sources */,
 				SUBAGNTRUN0123456789AB1A /* SubagentRunner.swift in Sources */,
