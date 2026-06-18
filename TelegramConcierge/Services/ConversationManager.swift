@@ -1932,6 +1932,7 @@ class ConversationManager: ObservableObject {
         if prunedToolCount > 0 || prunedMediaCount > 0 || compressedCount > 0 {
             saveConversation()
             cleanupOrphanedToolAttachmentSnapshots()
+            TruncationService.cleanupOldFiles()
             refreshSystemPromptTimestamp()
         }
 
@@ -3846,6 +3847,7 @@ class ConversationManager: ObservableObject {
         if anyPruned {
             saveConversation()
             cleanupOrphanedToolAttachmentSnapshots()
+            TruncationService.cleanupOldFiles()
             print("[ConversationManager] Pruned tools from \(prunedToolCount) turn(s), media from \(prunedMediaCount) message(s), compressed \(compressedCount) synthetic message(s). New estimate: ~\(totalTokens) tokens")
         }
 
@@ -4042,6 +4044,7 @@ class ConversationManager: ObservableObject {
         if anyPruned {
             saveConversation()
             cleanupOrphanedToolAttachmentSnapshots(additionalLiveInteractions: currentTurnInteractions)
+            TruncationService.cleanupOldFiles()
             print("[ConversationManager] Mid-loop pruned tools from \(prunedToolCount) turn(s), media from \(prunedMediaCount) message(s), compressed \(compressedCount) synthetic message(s). New estimate: ~\(totalTokens) tokens")
         }
 

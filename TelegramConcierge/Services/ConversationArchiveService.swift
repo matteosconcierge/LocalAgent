@@ -1271,7 +1271,6 @@ actor ConversationArchiveService {
         - Deduplicate: merge repeated or near-duplicate facts into single entries
         - Correct obvious inconsistencies (e.g., contradictory facts — keep the one that appears later/more recent)
         - Organize by categories (Personal, Relationships, Work, Preferences, Places, etc.) if not already organized
-        - Written in second person ("You are...", "Your sister...")
         - Remove any contingent one-off details that don't belong in a durable profile
         - Stay within the token limit — be concise but NEVER drop important information
         - If the context is already clean and well-organized, reproduce it as-is

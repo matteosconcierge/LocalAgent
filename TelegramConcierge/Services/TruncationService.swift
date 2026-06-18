@@ -38,8 +38,6 @@ enum TruncationService {
             return .intact(text)
         }
 
-        cleanupOldFiles()
-
         // Save the full output to a temp file.
         guard let outputPath = writeToFile(text) else {
             return .truncated(
@@ -68,37 +66,74 @@ enum TruncationService {
     }
 
     /// Truncate a JSON tool payload while preserving a valid JSON response shape.
-    /// Scalar metadata from the original payload is kept; large arrays/objects are
-    /// left in the saved full output and replaced with a preview + path.
+    /// Top-level collections keep their original keys and JSON types, but are
+    /// reduced to a bounded slice. The full response remains available on disk.
     static func truncateJSONPayload(_ payload: [String: Any], direction: Direction = .head) -> (text: String, truncated: Bool, outputPath: String?) {
         let json = jsonString(payload)
         let processed = process(json, direction: direction)
         switch processed {
         case .intact(let text):
             return (text, false, nil)
-        case .truncated(let preview, let path):
+        case .truncated(_, let path):
             var compact: [String: Any] = [:]
-            for (key, value) in payload {
+            var collectionKeys: [String] = []
+            var originalArrayCounts: [String: Int] = [:]
+
+            for key in payload.keys.sorted() {
+                guard let value = payload[key] else { continue }
                 if isScalarJSONValue(value) {
-                    compact[key] = value
+                    compact[key] = compactScalarJSONValue(value)
                 }
             }
+
             compact["tool_output_truncated"] = true
-            compact["truncated"] = true
-            compact["preview"] = preview
+            compact["tool_output_original_bytes"] = Data(json.utf8).count
+            compact["tool_output_preview"] = shortPreview(json, direction: direction)
             if !path.isEmpty {
                 compact["full_output_path"] = path
                 compact["message"] = "Full output saved. Use read_file with offset and limit to inspect specific sections."
             } else {
                 compact["message"] = "Output was truncated, but LocalAgent could not save the full output to a temporary file."
             }
+
+            for key in payload.keys.sorted() {
+                guard let value = payload[key], !isScalarJSONValue(value) else { continue }
+                if let array = value as? [Any] {
+                    let fitted = fitArrayValue(
+                        array,
+                        under: key,
+                        in: compact,
+                        direction: direction,
+                        budgetBytes: maxBytes
+                    )
+                    compact[key] = fitted
+                    originalArrayCounts[key] = array.count
+                    if fitted.count < array.count {
+                        collectionKeys.append(key)
+                        compact["\(key)_tool_output_truncated"] = true
+                        compact["\(key)_returned"] = fitted.count
+                        compact["\(key)_total"] = array.count
+                    }
+                } else {
+                    compact[key] = compactJSONValue(value)
+                    collectionKeys.append(key)
+                    compact["\(key)_tool_output_truncated"] = true
+                }
+            }
+
+            if !collectionKeys.isEmpty {
+                compact["tool_output_truncated_keys"] = collectionKeys
+            }
+            tightenJSONPayload(&compact, originalArrayCounts: originalArrayCounts, direction: direction)
+            refreshTruncatedKeys(in: &compact)
             return (jsonString(compact), true, path.isEmpty ? nil : path)
         }
     }
 
     // MARK: - Cleanup
 
-    /// Remove files older than 7 days.  Call periodically (e.g. at app launch).
+    /// Remove files older than 7 days. Called from context-prune maintenance,
+    /// keeping directory scans out of the tool-output hot path.
     static func cleanupOldFiles() {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(atPath: truncationDir) else { return }
@@ -236,6 +271,140 @@ enum TruncationService {
         default:
             return false
         }
+    }
+
+    private static func compactScalarJSONValue(_ value: Any) -> Any {
+        guard let text = value as? String else { return value }
+        let cap = 8 * 1024
+        guard Data(text.utf8).count > cap else { return text }
+        return clipUTF8(text, maxBytes: cap, fromEnd: false) + "\n...string truncated in compact tool output..."
+    }
+
+    private static func compactJSONValue(_ value: Any) -> Any {
+        if isScalarJSONValue(value) {
+            return compactScalarJSONValue(value)
+        }
+        if let array = value as? [Any] {
+            return Array(array.prefix(20)).map(compactJSONValue)
+        }
+        if let dict = value as? [String: Any] {
+            var compact: [String: Any] = [:]
+            for key in dict.keys.sorted() {
+                guard let child = dict[key] else { continue }
+                if isScalarJSONValue(child) {
+                    compact[key] = compactScalarJSONValue(child)
+                }
+            }
+            return compact
+        }
+        return String(describing: value)
+    }
+
+    private static func fitArrayValue(
+        _ array: [Any],
+        under key: String,
+        in basePayload: [String: Any],
+        direction: Direction,
+        budgetBytes: Int
+    ) -> [Any] {
+        var fitted: [Any] = []
+        let source: [Any]
+        switch direction {
+        case .head:
+            source = array
+        case .tail:
+            source = Array(array.reversed())
+        }
+
+        for rawElement in source {
+            let element = compactJSONValue(rawElement)
+            let candidateArray: [Any]
+            switch direction {
+            case .head:
+                candidateArray = fitted + [element]
+            case .tail:
+                candidateArray = [element] + fitted
+            }
+
+            var candidatePayload = basePayload
+            candidatePayload[key] = candidateArray
+            if jsonByteCount(candidatePayload) > budgetBytes {
+                break
+            }
+            fitted = candidateArray
+        }
+
+        return fitted
+    }
+
+    private static func tightenJSONPayload(
+        _ payload: inout [String: Any],
+        originalArrayCounts: [String: Int],
+        direction: Direction
+    ) {
+        while jsonByteCount(payload) > maxBytes {
+            guard let key = largestArrayKey(in: payload) else { break }
+            guard var array = payload[key] as? [Any], !array.isEmpty else { break }
+            switch direction {
+            case .head:
+                array.removeLast()
+            case .tail:
+                array.removeFirst()
+            }
+            payload[key] = array
+            payload["\(key)_returned"] = array.count
+            if let original = originalArrayCounts[key], array.count < original {
+                payload["\(key)_tool_output_truncated"] = true
+            }
+        }
+
+        if jsonByteCount(payload) > maxBytes {
+            payload["tool_output_preview"] = shortPreview(String(payload["tool_output_preview"] as? String ?? ""), direction: direction, maxPreviewBytes: 1_024)
+        }
+        if jsonByteCount(payload) > maxBytes {
+            payload.removeValue(forKey: "tool_output_preview")
+        }
+    }
+
+    private static func refreshTruncatedKeys(in payload: inout [String: Any]) {
+        let suffix = "_tool_output_truncated"
+        let keys = payload.keys.compactMap { key -> String? in
+            guard key.hasSuffix(suffix), payload[key] as? Bool == true else { return nil }
+            return String(key.dropLast(suffix.count))
+        }.sorted()
+
+        if keys.isEmpty {
+            payload.removeValue(forKey: "tool_output_truncated_keys")
+        } else {
+            payload["tool_output_truncated_keys"] = keys
+        }
+    }
+
+    private static func largestArrayKey(in payload: [String: Any]) -> String? {
+        payload
+            .compactMap { key, value -> (String, Int)? in
+                guard let array = value as? [Any], !array.isEmpty else { return nil }
+                return (key, jsonByteCount(array))
+            }
+            .max { $0.1 < $1.1 }?
+            .0
+    }
+
+    private static func shortPreview(_ text: String, direction: Direction, maxPreviewBytes: Int = 4 * 1024) -> String {
+        switch direction {
+        case .head:
+            return clipUTF8(text, maxBytes: maxPreviewBytes, fromEnd: false)
+        case .tail:
+            return clipUTF8(text, maxBytes: maxPreviewBytes, fromEnd: true)
+        }
+    }
+
+    private static func jsonByteCount(_ value: Any) -> Int {
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) else {
+            return Int.max
+        }
+        return data.count
     }
 
     private static func jsonString(_ dict: [String: Any]) -> String {
