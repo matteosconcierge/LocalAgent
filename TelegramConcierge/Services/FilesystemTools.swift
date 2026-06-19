@@ -188,11 +188,18 @@ actor FilesystemTools {
             }
             var joined = slice.joined(separator: "\n")
             var bytesTruncated = false
-            if joined.utf8.count > Self.maxBytes {
-                // Trim from the end to fit the byte cap.
-                let utf8Bytes = Array(joined.utf8)
-                let clipped = utf8Bytes.prefix(Self.maxBytes)
-                joined = String(bytes: clipped, encoding: .utf8) ?? joined
+            // 1-indexed line number of the last line actually included. Defaults to endLine,
+            // but the byte cap may cut the body short — recompute so counts/offset stay accurate.
+            var lastShownLine = endLine
+            if Data(joined.utf8).count > Self.maxBytes {
+                // Trim to a valid UTF-8 boundary (clipUTF8 never falls back to the full text),
+                // then drop any partial trailing line so the reported line count is accurate.
+                joined = TruncationService.clipUTF8(joined, maxBytes: Self.maxBytes, fromEnd: false)
+                if let lastNewline = joined.lastIndex(of: "\n") {
+                    joined = String(joined[..<lastNewline])
+                }
+                let shownLines = joined.isEmpty ? 0 : joined.components(separatedBy: "\n").count
+                lastShownLine = startLine + shownLines
                 joined += "\n… [output capped at \(Self.maxBytes) bytes]"
                 bytesTruncated = true
             }
@@ -205,18 +212,18 @@ actor FilesystemTools {
                 return ReadResult(content: jsonError(msg), attachments: [])
             }
 
-            let truncated = endLine < allLines.count || bytesTruncated
+            let truncated = lastShownLine < allLines.count || bytesTruncated
             var result: [String: Any] = [
                 "success": true,
                 "path": path,
                 "total_lines": allLines.count,
-                "returned_lines": endLine - startLine,
+                "returned_lines": lastShownLine - startLine,
                 "offset": startLine + 1,
                 "truncated": truncated,
                 "content": joined
             ]
             if truncated {
-                result["message"] = "File truncated. Returned lines \(startLine + 1)..\(endLine) of \(allLines.count). Call read_file again with offset=\(endLine + 1) for more."
+                result["message"] = "File truncated. Returned lines \(startLine + 1)..\(lastShownLine) of \(allLines.count). Call read_file again with offset=\(lastShownLine + 1) for more."
             }
             if truncatedLongLines > 0 {
                 result["long_lines_truncated"] = truncatedLongLines

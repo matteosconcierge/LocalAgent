@@ -758,23 +758,28 @@ actor OpenRouterService {
 
         var lines = text.components(separatedBy: "\n")
         let totalLines = lines.count
-        var capped = false
 
         if lines.count > maxLines {
             lines = Array(lines.prefix(maxLines))
-            capped = true
         }
         for i in lines.indices where lines[i].count > maxLineLength {
             lines[i] = String(lines[i].prefix(maxLineLength)) + "… [line truncated]"
         }
         var body = lines.joined(separator: "\n")
-        if body.utf8.count > maxBytes {
-            let clipped = Array(body.utf8).prefix(maxBytes)
-            body = String(bytes: clipped, encoding: .utf8) ?? body
-            capped = true
+
+        // Byte cap: clip to a valid UTF-8 boundary (clipUTF8 never falls back to the full
+        // text), then drop any partial trailing line so the reported line count is accurate.
+        if Data(body.utf8).count > maxBytes {
+            body = TruncationService.clipUTF8(body, maxBytes: maxBytes, fromEnd: false)
+            if let lastNewline = body.lastIndex(of: "\n") {
+                body = String(body[..<lastNewline])
+            }
         }
 
-        let shown = lines.count
+        // `shown` reflects what survived BOTH the line cap and the byte cap, so the paging
+        // offset never tells the model to skip lines it was never actually given.
+        let shown = body.isEmpty ? 0 : body.components(separatedBy: "\n").count
+        let capped = shown < totalLines
         let header = "=== \(descriptor): \(path) ==="
         let footer = capped
             ? "\n\n… [showing the first \(shown) of \(totalLines) lines — use read_file with offset/limit (e.g. offset=\(shown + 1)) to read the rest]"
@@ -2758,10 +2763,8 @@ actor OpenRouterService {
                 }
             } else if let text = String(data: file.data, encoding: .utf8) ?? String(data: file.data, encoding: .isoLatin1) {
                 // Text — the opening chunk is enough to describe it; send as real text.
-                let capped = text.utf8.count > descriptionTextByteCap
-                let sample = capped
-                    ? (String(bytes: Array(text.utf8).prefix(descriptionTextByteCap), encoding: .utf8) ?? text)
-                    : text
+                let sample = TruncationService.clipUTF8(text, maxBytes: descriptionTextByteCap, fromEnd: false)
+                let capped = sample.utf8.count < text.utf8.count
                 let note = capped ? "\n… [truncated — sample for description only]" : ""
                 contentParts.append(.text("=== \(file.filename) ===\n\(sample)\(note)"))
                 describableFiles.append(file)

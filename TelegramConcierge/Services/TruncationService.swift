@@ -239,7 +239,7 @@ enum TruncationService {
         }
     }
 
-    private static func clipUTF8(_ text: String, maxBytes: Int, fromEnd: Bool) -> String {
+    static func clipUTF8(_ text: String, maxBytes: Int, fromEnd: Bool) -> String {
         let bytes = Array(text.utf8)
         guard bytes.count > maxBytes else { return text }
         guard maxBytes > 0 else { return "" }
