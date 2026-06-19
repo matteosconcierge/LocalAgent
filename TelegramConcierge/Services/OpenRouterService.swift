@@ -750,8 +750,11 @@ actor OpenRouterService {
         let limited = limitedPDFForAutoInline(data)
         let cap = FilesystemTools.pdfPagesRequiredThreshold
         let maxPerCall = FilesystemTools.pdfMaxPagesPerCall
-        let cappedNote = limited.capped
-            ? " — \(limited.totalPages) pages; only pages 1–\(cap) are shown. Use read_file with a page range (e.g. pages=\"\(cap + 1)-\(min(cap + maxPerCall, limited.totalPages))\", max \(maxPerCall) pages per call) to read the rest"
+        // The capped tail starts with " — " so cleanMediaLabel() truncates the label
+        // there; anything the per-page label inference needs (the "(K pages)" token)
+        // MUST sit before it.
+        let cappedTail = limited.capped
+            ? " — \(limited.totalPages) pages total; only pages 1–\(cap) are shown. Use read_file with a page range (e.g. pages=\"\(cap + 1)-\(min(cap + maxPerCall, limited.totalPages))\", max \(maxPerCall) pages per call) to read the rest"
             : ""
 
         if requiresPDFToImageConversion {
@@ -759,12 +762,15 @@ actor OpenRouterService {
             guard !pageImages.isEmpty else {
                 return ([], "[\(descriptor): \(path) — render failed, use read_file to view]")
             }
-            let countNote = limited.capped ? cappedNote : " (\(pageImages.count) pages)"
-            return (pageImages, "[\(descriptor): \(path)\(countNote)]")
+            // Always advertise the count of page images ACTUALLY shown (= cap when capped),
+            // before the cappedTail, so each page image gets its own "<file>, page K of N"
+            // label instead of pages 2…N falling back to "Image part N".
+            return (pageImages, "[\(descriptor): \(path) (\(pageImages.count) pages)\(cappedTail)]")
         } else {
+            // Single raw-PDF part (no per-page split) → one label, so no "(K pages)" token here.
             let base64String = limited.data.base64EncodedString()
             let dataURL = "data:application/pdf;base64,\(base64String)"
-            return ([.image(ImageURL(url: dataURL))], "[\(descriptor): \(path)\(cappedNote)]")
+            return ([.image(ImageURL(url: dataURL))], "[\(descriptor): \(path)\(cappedTail)]")
         }
     }
 
@@ -2131,9 +2137,22 @@ actor OpenRouterService {
 
                     var toCache: [String: String] = [:]
                     for ref in batch {
-                        guard let description = descriptions[ref.contentHash],
-                              !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                            throw OpenRouterError.apiError("Vision preprocessing returned no result for \(ref.label)")
+                        let description = descriptions[ref.contentHash]?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if description.isEmpty {
+                            // A single item came back with no usable transcription (e.g. the
+                            // vision model merged or skipped it). Don't fail the whole turn —
+                            // hand the main agent an explicit, actionable placeholder so it can
+                            // re-read that media with inspect_media. Not cached: a retry should
+                            // re-attempt rather than reuse the failure.
+                            print("[OpenRouterService] Vision preprocessing: no result for \(ref.label) — inserting inspect_media placeholder")
+                            replacePartWithText(
+                                in: &apiMessages,
+                                messageIndex: ref.messageIndex,
+                                partIndex: ref.partIndex,
+                                text: visionFailurePlaceholder(label: ref.label, dataURL: ref.dataURL)
+                            )
+                            continue
                         }
                         replacePartWithText(
                             in: &apiMessages,
@@ -2346,6 +2365,61 @@ actor OpenRouterService {
         return "[Vision \(kind) for \(label)]\n\(text)"
     }
 
+    /// Proxy text inserted when the vision preprocessor failed to transcribe one media
+    /// part. Replaces the image so a text-only model still receives a valid message, and
+    /// tells the agent exactly how to recover the content via the `inspect_media` tool —
+    /// rather than silently presenting an empty/missing part as if there were nothing there.
+    private func visionFailurePlaceholder(label: String, dataURL: String) -> String {
+        let ref = mediaReferenceForPlaceholder(label: label)
+        let instruction: String
+        switch (ref.filename, ref.page) {
+        case let (fn?, pg?):
+            instruction = "Call the `inspect_media` tool with filename \"\(fn)\" and pages=\"\(pg)\" plus a focused question to read it."
+        case let (fn?, nil):
+            instruction = "Call the `inspect_media` tool with filename \"\(fn)\" and a focused question to read it."
+        default:
+            let mime = mimeType(fromDataURL: dataURL)
+            let pageHint = isDocumentLikeForPreprocessing(label: label, mimeType: mime)
+                ? " For a PDF, pass the relevant page(s) in `pages`."
+                : ""
+            instruction = "Call the `inspect_media` tool with the matching file from this conversation's " +
+                "attached media (its filename is in the message metadata) and a focused question.\(pageHint)"
+        }
+        return """
+        [Vision transcription FAILED for \(label)]
+        The automatic vision/OCR proxy could not produce a transcription for this media part, \
+        so its visual content is NOT available in the text above. Do not assume it is blank or \
+        irrelevant. \(instruction)
+        """
+    }
+
+    /// Extract a concrete `inspect_media` target (filename + optional page) from an inferred
+    /// media label such as "Document /path/report.pdf, page 8 of 20". Returns (nil, nil) for
+    /// fallback labels like "Image part 8" that carry no reliable file reference.
+    private func mediaReferenceForPlaceholder(label: String) -> (filename: String?, page: Int?) {
+        // Most specific prefixes first so "Referenced document " isn't shadowed by "Document ".
+        let knownPrefixes = ["Referenced document ", "Tool document ", "Document ",
+                             "Referenced image ", "Tool image ", "Image "]
+        guard let prefix = knownPrefixes.first(where: { label.hasPrefix($0) }) else {
+            return (nil, nil)
+        }
+        var rest = String(label.dropFirst(prefix.count))
+
+        var page: Int?
+        if let pageRange = rest.range(of: #",?\s*page\s+\d+(\s+of\s+\d+)?"#, options: .regularExpression) {
+            if let numRange = rest[pageRange].range(of: #"\d+"#, options: .regularExpression) {
+                page = Int(rest[numRange])
+            }
+            rest.removeSubrange(pageRange.lowerBound..<rest.endIndex)
+        }
+
+        let name = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A real reference has a file extension; fallback labels like "part 8" do not.
+        let looksLikeFile = name.contains(".") && !name.lowercased().hasPrefix("part ")
+        let filename = looksLikeFile ? URL(fileURLWithPath: name).lastPathComponent : nil
+        return (filename, page)
+    }
+
     /// Replace a single ContentPart at the given indices with a text part.
     private func replacePartWithText(in apiMessages: inout [OpenRouterAPIMessage],
                                      messageIndex: Int, partIndex: Int, text: String) {
@@ -2376,6 +2450,7 @@ actor OpenRouterService {
         var labels: [String: String] = [:]     // hash -> prompt-facing label
 
         let visionModel = visionPreprocessorModel
+        var anyMultiPageItem = false
 
         for (idx, item) in items.enumerated() {
             hashOrder.append(item.contentHash)
@@ -2401,10 +2476,12 @@ actor OpenRouterService {
                 itemParts = [.image(ImageURL(url: item.dataURL))]
             }
 
-            // Interleave a marker before each item's image(s) so a multi-page
-            // item stays unambiguously associated with its hash.
+            // Interleave a marker before each item's image(s). The contract key is
+            // the 1-based item ORDINAL (not the content hash): a tiny token the model
+            // reproduces far more reliably, and one we map back to the hash by position.
+            if itemParts.count > 1 { anyMultiPageItem = true }
             let pageNote = itemParts.count > 1 ? " (\(itemParts.count) page images, in order)" : ""
-            contentParts.append(.text("=== Item \(idx + 1) [\(item.contentHash)] — \(item.label)\(pageNote) ==="))
+            contentParts.append(.text("=== Item \(idx + 1) of \(items.count) — \(item.label)\(pageNote) ==="))
             contentParts.append(contentsOf: itemParts)
         }
 
@@ -2412,13 +2489,20 @@ actor OpenRouterService {
         let itemDescriptions = hashOrder.enumerated().map { (idx, hash) -> String in
             let mime = mimeTypes[hash] ?? "unknown"
             let label = labels[hash] ?? "Item \(idx + 1)"
-            let itemLabel = "Item \(idx + 1) [\(hash)] - \(label)"
+            let itemLabel = "Item \(idx + 1) (\(label))"
             if isDocumentLikeForPreprocessing(label: label, mimeType: mime) {
                 return "\(itemLabel): Provide VERBATIM text transcription preserving structure (headings, tables as markdown, bullet points, paragraphs). If there are diagrams or non-text visual elements, describe them after the transcription."
             } else {
                 return "\(itemLabel): Provide an exhaustive visual description - every visible element, text, layout, spatial relationships, colors, quantities, and notable details. Transcribe any visible text exactly."
             }
         }.joined(separator: "\n")
+
+        // Only encourage page-combining when an item genuinely carries multiple page
+        // images. In the per-page-split path every item is one image, so the opposite
+        // rule applies: never merge two items, even if they look like sibling pages.
+        let groupingRule = anyMultiPageItem
+            ? "An item may be supplied as several page images after its marker — transcribe every page in order and combine them under that one item's number."
+            : "Each item is exactly one image. Never merge two items into one block, even if they look like consecutive pages of the same document."
 
         let prompt = """
         You are a vision preprocessing system. Your output will replace these images in the conversation \
@@ -2428,15 +2512,15 @@ actor OpenRouterService {
 
         \(itemDescriptions)
 
-        Format your response exactly like this (one per item, use the hash in brackets as the key):
-        [hash1]: Detailed description or transcription here.
-        [hash2]: Detailed description or transcription here.
+        Output EXACTLY \(items.count) block(s), one per item, in order. Begin each block with the item's \
+        number in brackets as the key, exactly like this:
+        [1]: Detailed description or transcription for Item 1 here.
+        [2]: Detailed description or transcription for Item 2 here.
 
         Be exhaustive. For images: describe spatial layout, all visible text, colors, quantities, relationships between elements. \
         For documents/pages: transcribe ALL text verbatim, preserve table structure as markdown, keep headings and formatting.
 
-        Each item is introduced by a "=== Item N [hash] ===" marker. A PDF may be supplied as several page images \
-        after its marker — transcribe every page in order and combine them under that item's single hash key.
+        Each item is introduced by a "=== Item N of \(items.count) ===" marker. \(groupingRule)
         """
 
         contentParts.append(.text(prompt))
@@ -2492,50 +2576,68 @@ actor OpenRouterService {
             throw OpenRouterError.noContent
         }
 
-        // Parse response — format: [hash]: description
+        // Parse response. Each block is keyed by its 1-based item ordinal ("[1]:",
+        // "[2]:", ...) — a token the model reproduces far more reliably than a 32-char
+        // content hash. We split into blocks at ordinal headers, then assign each block
+        // to a slot: by its declared ordinal when valid, else into the next empty slot
+        // by position. So a mangled or duplicated header can't silently drop an item —
+        // it falls through to positional recovery instead of vanishing.
+        let itemCount = hashOrder.count
+        // Header forms accepted: "[N]:", "[N] ", "N:", "N." or "N)" at line start.
+        let headerRegex = try? NSRegularExpression(pattern: #"^\s*\[?(\d{1,3})\]?\s*[:.\)]\s*"#)
+
+        var blocks: [(ordinal: Int?, lines: [String])] = []
+        var current: (ordinal: Int?, lines: [String])?
+
+        for line in content.components(separatedBy: "\n") {
+            var declared: Int?
+            var remainder: String?
+            if let regex = headerRegex {
+                let ns = NSRange(line.startIndex..<line.endIndex, in: line)
+                if let m = regex.firstMatch(in: line, range: ns),
+                   let numRange = Range(m.range(at: 1), in: line),
+                   let n = Int(line[numRange]), n >= 1, n <= itemCount,
+                   let fullRange = Range(m.range(at: 0), in: line) {
+                    declared = n
+                    remainder = String(line[fullRange.upperBound...])
+                }
+            }
+
+            if let _ = declared {
+                if let cur = current { blocks.append(cur) }
+                let firstLine = (remainder ?? "").trimmingCharacters(in: .whitespaces)
+                current = (declared, firstLine.isEmpty ? [] : [firstLine])
+            } else if current != nil {
+                current!.lines.append(line)
+            }
+        }
+        if let cur = current { blocks.append(cur) }
+
+        // Assign blocks to per-item slots.
+        var slots = [String?](repeating: nil, count: itemCount)
+        var positional: [[String]] = []   // blocks whose ordinal was missing/duplicate
+        for block in blocks {
+            if let o = block.ordinal, slots[o - 1] == nil {
+                slots[o - 1] = block.lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                positional.append(block.lines)
+            }
+        }
+        // Fill any still-empty slots, in order, with the leftover blocks (positional recovery).
+        var leftoverIdx = 0
+        for i in slots.indices where slots[i] == nil && leftoverIdx < positional.count {
+            slots[i] = positional[leftoverIdx].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            leftoverIdx += 1
+        }
+
         var descriptions: [String: String] = [:]
-        let lines = content.components(separatedBy: "\n")
-        var currentHash: String?
-        var currentDescription: [String] = []
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            // Check if this line starts a new item
-            var matchedHash: String?
-            for hash in hashOrder {
-                if trimmed.hasPrefix("[\(hash)]:") || trimmed.hasPrefix("\(hash):") {
-                    matchedHash = hash
-                    break
-                }
-            }
-
-            if let hash = matchedHash {
-                // Save previous item
-                if let prevHash = currentHash, !currentDescription.isEmpty {
-                    descriptions[prevHash] = currentDescription.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                // Start new item
-                currentHash = hash
-                let prefix1 = "[\(hash)]:"
-                let prefix2 = "\(hash):"
-                let remainder: String
-                if trimmed.hasPrefix(prefix1) {
-                    remainder = String(trimmed.dropFirst(prefix1.count))
-                } else {
-                    remainder = String(trimmed.dropFirst(prefix2.count))
-                }
-                currentDescription = [remainder.trimmingCharacters(in: .whitespaces)]
-            } else if currentHash != nil {
-                // Continuation of current item
-                currentDescription.append(trimmed)
+        for (i, hash) in hashOrder.enumerated() {
+            if let text = slots[i], !text.isEmpty {
+                descriptions[hash] = text
             }
         }
-        // Save last item
-        if let prevHash = currentHash, !currentDescription.isEmpty {
-            descriptions[prevHash] = currentDescription.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        }
 
-        print("[OpenRouterService] Vision preprocessing: got \(descriptions.count) description(s)")
+        print("[OpenRouterService] Vision preprocessing: got \(descriptions.count)/\(itemCount) description(s)")
         if let spendUSD {
             print("[OpenRouterService] Vision preprocessing spend: $\(formatUSD(spendUSD))")
         }
