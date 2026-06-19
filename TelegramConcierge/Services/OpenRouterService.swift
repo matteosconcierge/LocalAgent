@@ -694,6 +694,54 @@ actor OpenRouterService {
         return parts
     }
 
+    /// Caps a PDF to its first N pages for AUTOMATIC inlining, mirroring read_file's
+    /// page limit (`pdfPagesRequiredThreshold`). Returns the possibly-sliced data, the
+    /// ORIGINAL total page count, and whether it was capped. A PDF already within the
+    /// limit is returned unchanged. Applied at message-build time so it governs BOTH
+    /// the native-vision path and the text-only OCR path uniformly.
+    private func limitedPDFForAutoInline(_ pdfData: Data) -> (data: Data, totalPages: Int, capped: Bool) {
+        let cap = FilesystemTools.pdfPagesRequiredThreshold
+        guard let doc = PDFDocument(data: pdfData) else { return (pdfData, 0, false) }
+        let total = doc.pageCount
+        guard total > cap else { return (pdfData, total, false) }
+        let sliced = PDFDocument()
+        var idx = 0
+        for i in 0..<cap {
+            if let page = doc.page(at: i) {
+                sliced.insert(page, at: idx)
+                idx += 1
+            }
+        }
+        return (sliced.dataRepresentation() ?? pdfData, total, true)
+    }
+
+    /// Builds the inline content part(s) + text hint for an auto-inlined PDF, applying
+    /// the read_file-style first-N-pages cap. Used for primary and referenced documents
+    /// in both vision and text-only modes (the text-only path OCRs these parts downstream).
+    /// When capped, the hint tells the model to page the rest via read_file — which works
+    /// in BOTH modes (it attaches a sliced PDF that is then rendered or OCR'd).
+    private func inlinePDFContent(data: Data, path: String, filename: String, descriptor: String) -> (parts: [ContentPart], hint: String) {
+        let limited = limitedPDFForAutoInline(data)
+        let cap = FilesystemTools.pdfPagesRequiredThreshold
+        let maxPerCall = FilesystemTools.pdfMaxPagesPerCall
+        let cappedNote = limited.capped
+            ? " — \(limited.totalPages) pages; only pages 1–\(cap) are shown. Use read_file with a page range (e.g. pages=\"\(cap + 1)-\(min(cap + maxPerCall, limited.totalPages))\", max \(maxPerCall) pages per call) to read the rest"
+            : ""
+
+        if requiresPDFToImageConversion {
+            let pageImages = renderPDFPagesToImages(limited.data, filename: filename)
+            guard !pageImages.isEmpty else {
+                return ([], "[\(descriptor): \(path) — render failed, use read_file to view]")
+            }
+            let countNote = limited.capped ? cappedNote : " (\(pageImages.count) pages)"
+            return (pageImages, "[\(descriptor): \(path)\(countNote)]")
+        } else {
+            let base64String = limited.data.base64EncodedString()
+            let dataURL = "data:application/pdf;base64,\(base64String)"
+            return ([.image(ImageURL(url: dataURL))], "[\(descriptor): \(path)\(cappedNote)]")
+        }
+    }
+
     private func historyMetadataNote(for message: Message) async -> String? {
         var lines: [String] = []
 
@@ -1306,12 +1354,10 @@ actor OpenRouterService {
                         default: mimeType = "application/octet-stream"
                         }
                         if isInlineMimeTypeSupported(mimeType) {
-                            if normalizeMimeType(mimeType) == "application/pdf" && requiresPDFToImageConversion {
-                                let pageImages = renderPDFPagesToImages(documentData, filename: refDocFileName)
-                                if !pageImages.isEmpty {
-                                    contentParts.append(contentsOf: pageImages)
-                                    textHints.append("[Referenced document: \(documentURL.path) (\(pageImages.count) pages)]")
-                                }
+                            if normalizeMimeType(mimeType) == "application/pdf" {
+                                let pdf = inlinePDFContent(data: documentData, path: documentURL.path, filename: refDocFileName, descriptor: "Referenced document")
+                                contentParts.append(contentsOf: pdf.parts)
+                                textHints.append(pdf.hint)
                             } else {
                                 let base64String = documentData.base64EncodedString()
                                 let dataURL = "data:\(mimeType);base64,\(base64String)"
@@ -1357,16 +1403,10 @@ actor OpenRouterService {
                         default: mimeType = "application/octet-stream"
                         }
                         if isInlineMimeTypeSupported(mimeType) {
-                            if normalizeMimeType(mimeType) == "application/pdf" && requiresPDFToImageConversion {
-                                let pageImages = renderPDFPagesToImages(documentData, filename: documentFileName)
-                                if !pageImages.isEmpty {
-                                    print("[OpenRouterService] Rendered \(pageImages.count) page(s) from \(documentFileName) as PNG for local model")
-                                    contentParts.append(contentsOf: pageImages)
-                                    textHints.append("[Document: \(documentURL.path) (\(pageImages.count) pages)]")
-                                } else {
-                                    print("[OpenRouterService] Failed to render PDF \(documentFileName) to images")
-                                    textHints.append("[Document: \(documentURL.path) — render failed, use read_file to view]")
-                                }
+                            if normalizeMimeType(mimeType) == "application/pdf" {
+                                let pdf = inlinePDFContent(data: documentData, path: documentURL.path, filename: documentFileName, descriptor: "Document")
+                                contentParts.append(contentsOf: pdf.parts)
+                                textHints.append(pdf.hint)
                             } else {
                                 let base64String = documentData.base64EncodedString()
                                 let dataURL = "data:\(mimeType);base64,\(base64String)"
@@ -2224,6 +2264,17 @@ actor OpenRouterService {
         return String(dataURL[dataRange.upperBound..<semiRange.lowerBound])
     }
 
+    /// Decode a base64 `data:` URL back into its raw bytes (e.g. to render a PDF
+    /// data URL to page images). Returns nil for non-base64 or malformed URLs.
+    private func dataFromDataURL(_ dataURL: String) -> Data? {
+        guard let commaIndex = dataURL.firstIndex(of: ","),
+              dataURL[..<commaIndex].contains(";base64") else {
+            return nil
+        }
+        let payload = String(dataURL[dataURL.index(after: commaIndex)...])
+        return Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+    }
+
     private func isDocumentLikeForPreprocessing(label: String, mimeType: String?) -> Bool {
         let loweredLabel = label.lowercased()
         let loweredMime = mimeType?.lowercased() ?? ""
@@ -2269,14 +2320,37 @@ actor OpenRouterService {
         var mimeTypes: [String: String] = [:]  // hash -> mime type
         var labels: [String: String] = [:]     // hash -> prompt-facing label
 
-        for item in items {
-            contentParts.append(.image(ImageURL(url: item.dataURL)))
+        let visionModel = visionPreprocessorModel
+
+        for (idx, item) in items.enumerated() {
             hashOrder.append(item.contentHash)
             labels[item.contentHash] = item.label
-            // Extract MIME type from data URL for prompt differentiation
-            if let mime = mimeType(fromDataURL: item.dataURL) {
-                mimeTypes[item.contentHash] = mime
+            let mime = mimeType(fromDataURL: item.dataURL)
+            if let mime { mimeTypes[item.contentHash] = mime }
+
+            // Resolve this item's visual part(s): a PDF becomes N page images,
+            // everything else stays a single image part.
+            //
+            // The preprocessor always delivers media as image_url parts, and an
+            // `application/pdf` data URL in image_url makes the provider reject
+            // the whole request ("Provider returned error"). So PDFs are ALWAYS
+            // rendered to PNG page images here, regardless of the vision model —
+            // a rendered PNG is universally accepted, while a raw PDF is not.
+            // (Falls back to the raw data URL only if local rendering fails.)
+            var itemParts: [ContentPart] = []
+            if mime == "application/pdf", let pdfData = dataFromDataURL(item.dataURL) {
+                let pages = renderPDFPagesToImages(pdfData, filename: item.label)
+                if !pages.isEmpty { itemParts = pages }
             }
+            if itemParts.isEmpty {
+                itemParts = [.image(ImageURL(url: item.dataURL))]
+            }
+
+            // Interleave a marker before each item's image(s) so a multi-page
+            // item stays unambiguously associated with its hash.
+            let pageNote = itemParts.count > 1 ? " (\(itemParts.count) page images, in order)" : ""
+            contentParts.append(.text("=== Item \(idx + 1) [\(item.contentHash)] — \(item.label)\(pageNote) ==="))
+            contentParts.append(contentsOf: itemParts)
         }
 
         // Build differentiated prompt based on content types
@@ -2305,6 +2379,9 @@ actor OpenRouterService {
 
         Be exhaustive. For images: describe spatial layout, all visible text, colors, quantities, relationships between elements. \
         For documents/pages: transcribe ALL text verbatim, preserve table structure as markdown, keep headings and formatting.
+
+        Each item is introduced by a "=== Item N [hash] ===" marker. A PDF may be supplied as several page images \
+        after its marker — transcribe every page in order and combine them under that item's single hash key.
         """
 
         contentParts.append(.text(prompt))
@@ -2317,7 +2394,6 @@ actor OpenRouterService {
             OpenRouterAPIMessage(role: "user", content: .parts(contentParts))
         ]
 
-        let visionModel = visionPreprocessorModel
         let request = OpenRouterRequest(
             model: visionModel,
             messages: messages,
@@ -2430,12 +2506,14 @@ actor OpenRouterService {
         let normalizedMime = normalizeMimeType(mimeType)
         var contentParts: [ContentPart] = []
 
+        // PDFs are always rasterized to PNG page images: this path delivers media
+        // via image_url, where a raw application/pdf URL is unreliable across
+        // providers and fails outright on the vision-preprocessor routing (e.g.
+        // a Gemini vision model). Falls back to the raw data URL only if local
+        // rendering produces nothing.
         if normalizedMime == "application/pdf",
-           !visionModel.lowercased().contains("gemini") {
-            let renderedPages = renderPDFPagesToImages(data, filename: filename)
-            guard !renderedPages.isEmpty else {
-                throw OpenRouterError.apiError("inspect_media could not render PDF pages for \(filename)")
-            }
+           case let renderedPages = renderPDFPagesToImages(data, filename: filename),
+           !renderedPages.isEmpty {
             contentParts.append(contentsOf: renderedPages)
         } else {
             let base64String = data.base64EncodedString()
@@ -2611,7 +2689,11 @@ actor OpenRouterService {
             }
 
             let normalized = normalizeMimeType(file.mimeType)
-            if normalized == "application/pdf" && shouldRenderPDFsForDescription {
+            // Always rasterize when the vision preprocessor is the target: that
+            // path routes through OpenRouter where a raw PDF data URL in image_url
+            // is rejected (e.g. a Gemini vision model). The normal description path
+            // keeps its existing model-dependent behavior.
+            if normalized == "application/pdf" && (shouldRenderPDFsForDescription || usingVisionPreprocessorForDescriptions) {
                 let pageImages = renderPDFPagesToImages(file.data, filename: file.filename)
                 if !pageImages.isEmpty {
                     contentParts.append(contentsOf: pageImages)
