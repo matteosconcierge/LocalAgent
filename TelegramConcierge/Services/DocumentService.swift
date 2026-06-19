@@ -32,8 +32,8 @@ actor DocumentService {
         case "txt", "md", "json", "csv", "xml", "html", "css", "js", "swift", "py", "java", "c", "cpp", "h", "m", "mm":
             return extractTextFromPlainFile(url)
         default:
-            // Unsupported file type for text extraction
-            return nil
+            let mimeType = FilesystemTools.mimeType(forPath: url.path)
+            return isTextLikeMimeType(mimeType) ? extractTextFromPlainFile(url) : nil
         }
     }
     
@@ -166,7 +166,43 @@ actor DocumentService {
         case "gif":
             return "image/gif"
         default:
-            return "application/octet-stream"
+            return FilesystemTools.mimeType(forPath: "file.\(ext)")
         }
+    }
+
+    private func isTextLikeMimeType(_ mimeType: String) -> Bool {
+        let normalized = mimeType
+            .lowercased()
+            .split(separator: ";")
+            .first
+            .map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? mimeType.lowercased()
+
+        if normalized.hasPrefix("text/") {
+            return true
+        }
+
+        let textLikeApplicationTypes: Set<String> = [
+            "application/json",
+            "application/javascript",
+            "application/x-javascript",
+            "application/typescript",
+            "application/xml",
+            "application/yaml",
+            "application/x-yaml",
+            "application/toml",
+            "application/x-toml",
+            "application/x-sh",
+            "application/x-shellscript",
+            "application/sql",
+            "application/graphql",
+            "application/ld+json",
+            "application/manifest+json"
+        ]
+
+        return textLikeApplicationTypes.contains(normalized)
+            || normalized.hasSuffix("+json")
+            || normalized.hasSuffix("+xml")
+            || normalized.hasSuffix("+yaml")
     }
 }

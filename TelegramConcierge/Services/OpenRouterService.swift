@@ -506,23 +506,50 @@ actor OpenRouterService {
             .map(String.init)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? mimeType.lowercased()
     }
+
+    private func isTextLikeMimeType(_ normalizedMimeType: String) -> Bool {
+        if normalizedMimeType.hasPrefix("text/") {
+            return true
+        }
+
+        let textLikeApplicationTypes: Set<String> = [
+            "application/json",
+            "application/javascript",
+            "application/x-javascript",
+            "application/typescript",
+            "application/xml",
+            "application/yaml",
+            "application/x-yaml",
+            "application/toml",
+            "application/x-toml",
+            "application/x-sh",
+            "application/x-shellscript",
+            "application/sql",
+            "application/graphql",
+            "application/ld+json",
+            "application/manifest+json"
+        ]
+
+        if textLikeApplicationTypes.contains(normalizedMimeType) {
+            return true
+        }
+
+        return normalizedMimeType.hasSuffix("+json")
+            || normalizedMimeType.hasSuffix("+xml")
+            || normalizedMimeType.hasSuffix("+yaml")
+    }
     
     private func isInlineMimeTypeSupported(_ mimeType: String) -> Bool {
         let normalized = normalizeMimeType(mimeType)
         if normalized.hasPrefix("image/") {
             return true
         }
-        
-        let supported: Set<String> = [
-            "application/pdf",
-            "text/plain",
-            "text/markdown",
-            "application/json",
-            "text/csv",
-            "text/html",
-            "application/xml"
-        ]
-        return supported.contains(normalized)
+
+        if normalized == "application/pdf" {
+            return true
+        }
+
+        return isTextLikeMimeType(normalized)
     }
     
     private func fallbackDescriptionForUnsupportedFile(filename: String, mimeType: String) -> String {
@@ -1391,16 +1418,7 @@ actor OpenRouterService {
                 for refDocFileName in message.referencedDocumentFileNames {
                     let documentURL = documentsDirectory.appendingPathComponent(refDocFileName)
                     if shouldInline, let documentData = try? Data(contentsOf: documentURL) {
-                        let ext = documentURL.pathExtension.lowercased()
-                        let mimeType: String
-                        switch ext {
-                        case "pdf": mimeType = "application/pdf"
-                        case "txt": mimeType = "text/plain"
-                        case "md": mimeType = "text/markdown"
-                        case "json": mimeType = "application/json"
-                        case "csv": mimeType = "text/csv"
-                        default: mimeType = "application/octet-stream"
-                        }
+                        let mimeType = FilesystemTools.mimeType(forPath: documentURL.path)
                         if isInlineMimeTypeSupported(mimeType) {
                             if normalizeMimeType(mimeType) == "application/pdf" {
                                 let pdf = inlinePDFContent(data: documentData, path: documentURL.path, filename: refDocFileName, descriptor: "Referenced document")
@@ -1439,16 +1457,7 @@ actor OpenRouterService {
                 for documentFileName in message.documentFileNames {
                     let documentURL = documentsDirectory.appendingPathComponent(documentFileName)
                     if shouldInline, let documentData = try? Data(contentsOf: documentURL) {
-                        let ext = documentURL.pathExtension.lowercased()
-                        let mimeType: String
-                        switch ext {
-                        case "pdf": mimeType = "application/pdf"
-                        case "txt": mimeType = "text/plain"
-                        case "md": mimeType = "text/markdown"
-                        case "json": mimeType = "application/json"
-                        case "csv": mimeType = "text/csv"
-                        default: mimeType = "application/octet-stream"
-                        }
+                        let mimeType = FilesystemTools.mimeType(forPath: documentURL.path)
                         if isInlineMimeTypeSupported(mimeType) {
                             if normalizeMimeType(mimeType) == "application/pdf" {
                                 let pdf = inlinePDFContent(data: documentData, path: documentURL.path, filename: documentFileName, descriptor: "Document")

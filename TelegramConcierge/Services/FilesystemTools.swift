@@ -38,13 +38,13 @@ actor FilesystemTools {
     // MARK: - read_file
 
     // PDF containment (matches Claude Code's Read tool).
-    static let pdfPagesRequiredThreshold = 10
+    static let pdfPagesRequiredThreshold = 20
     static let pdfMaxPagesPerCall = 20
 
     /// Read a text file (paginated) OR load an image/PDF as a FileAttachment for
     /// multimodal injection. Always snapshots FileTime on success.
     /// `pages` (for PDFs only): range string like "1-5", "3", or "10-20". Required when the
-    /// PDF has more than 10 pages; capped at 20 pages per call.
+    /// PDF has more than 20 pages; capped at 20 pages per call.
     func readFile(path rawPath: String, offset: Int? = nil, limit: Int? = nil, pages: String? = nil) async -> ReadResult {
         let path = Self.normalizePath(rawPath)
 

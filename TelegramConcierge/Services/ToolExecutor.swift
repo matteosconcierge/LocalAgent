@@ -1718,7 +1718,7 @@ extension ToolExecutor {
         case "ogg", "oga": return "audio/ogg"
         case "aac": return "audio/aac"
         case "flac": return "audio/flac"
-        default: return "application/octet-stream"
+        default: return FilesystemTools.mimeType(forPath: filename)
         }
     }
     
@@ -1733,17 +1733,37 @@ extension ToolExecutor {
         if normalized.hasPrefix("image/") {
             return true
         }
-        
-        let supported: Set<String> = [
-            "application/pdf",
-            "text/plain",
-            "text/markdown",
+
+        if normalized == "application/pdf" {
+            return true
+        }
+
+        if normalized.hasPrefix("text/") {
+            return true
+        }
+
+        let textLikeApplicationTypes: Set<String> = [
             "application/json",
-            "text/csv",
-            "text/html",
-            "application/xml"
+            "application/javascript",
+            "application/x-javascript",
+            "application/typescript",
+            "application/xml",
+            "application/yaml",
+            "application/x-yaml",
+            "application/toml",
+            "application/x-toml",
+            "application/x-sh",
+            "application/x-shellscript",
+            "application/sql",
+            "application/graphql",
+            "application/ld+json",
+            "application/manifest+json"
         ]
-        return supported.contains(normalized)
+
+        return textLikeApplicationTypes.contains(normalized)
+            || normalized.hasSuffix("+json")
+            || normalized.hasSuffix("+xml")
+            || normalized.hasSuffix("+yaml")
     }
 }
 
@@ -2872,7 +2892,7 @@ extension ToolExecutor {
             case "xls", "xlsx":
                 mimeType = "application/vnd.ms-excel"
             default:
-                mimeType = "application/octet-stream"
+                mimeType = FilesystemTools.mimeType(forPath: documentURL.path)
             }
             
             // Store the document for sending after the main-agent tool response.

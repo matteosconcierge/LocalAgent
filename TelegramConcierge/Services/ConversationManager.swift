@@ -2944,15 +2944,36 @@ class ConversationManager: ObservableObject {
     private func isInlineMimeTypeSupportedForBudget(_ mimeType: String) -> Bool {
         let normalized = normalizedMimeType(mimeType)
         if normalized.hasPrefix("image/") { return true }
-        return [
-            "application/pdf",
-            "text/plain",
-            "text/markdown",
+        return normalized == "application/pdf" || isTextLikeMimeTypeForBudget(normalized)
+    }
+
+    private func isTextLikeMimeTypeForBudget(_ normalizedMimeType: String) -> Bool {
+        if normalizedMimeType.hasPrefix("text/") {
+            return true
+        }
+
+        let textLikeApplicationTypes: Set<String> = [
             "application/json",
-            "text/csv",
-            "text/html",
-            "application/xml"
-        ].contains(normalized)
+            "application/javascript",
+            "application/x-javascript",
+            "application/typescript",
+            "application/xml",
+            "application/yaml",
+            "application/x-yaml",
+            "application/toml",
+            "application/x-toml",
+            "application/x-sh",
+            "application/x-shellscript",
+            "application/sql",
+            "application/graphql",
+            "application/ld+json",
+            "application/manifest+json"
+        ]
+
+        return textLikeApplicationTypes.contains(normalizedMimeType)
+            || normalizedMimeType.hasSuffix("+json")
+            || normalizedMimeType.hasSuffix("+xml")
+            || normalizedMimeType.hasSuffix("+yaml")
     }
 
     private func fileSize(at url: URL, fallback: Int? = nil) -> Int {
@@ -2973,7 +2994,7 @@ class ConversationManager: ObservableObject {
         case "md": return "text/markdown"
         case "json": return "application/json"
         case "csv": return "text/csv"
-        default: return "application/octet-stream"
+        default: return FilesystemTools.mimeType(forPath: fileName)
         }
     }
 
@@ -3077,7 +3098,7 @@ class ConversationManager: ObservableObject {
             return min(80_000, max(pageCount * 700, textTokens + pageCount * 150))
         }
 
-        if normalized.hasPrefix("text/") || ["application/json", "application/xml"].contains(normalized) {
+        if isTextLikeMimeTypeForBudget(normalized) {
             return max(20, min(80_000, bytes / 4 + 20))
         }
 
@@ -5812,7 +5833,7 @@ class ConversationManager: ObservableObject {
         case "webp": return "image/webp"
         case "heic": return "image/heic"
         case "zip": return "application/zip"
-        default: return "application/octet-stream"
+        default: return FilesystemTools.mimeType(forPath: fileName)
         }
     }
 }
