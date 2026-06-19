@@ -2274,8 +2274,12 @@ actor OpenRouterService {
            let colonRange = listText.range(of: ":") {
             listText = String(listText[colonRange.upperBound...])
         }
-        if let period = listText.firstIndex(of: ".") {
-            listText = String(listText[..<period])
+        // Drop the trailing instruction sentence ("…). Analyze the content above…").
+        // Cut at the sentence boundary ". " (period + space) rather than the first ".",
+        // which would land inside a filename's extension (e.g. "report.pdf") and discard
+        // the "(N pages)" token — collapsing 20 page labels into one.
+        if let sentenceEnd = listText.range(of: ". ") {
+            listText = String(listText[..<sentenceEnd.lowerBound])
         }
 
         return listText
