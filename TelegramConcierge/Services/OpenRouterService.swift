@@ -699,14 +699,13 @@ actor OpenRouterService {
     /// ORIGINAL total page count, and whether it was capped. A PDF already within the
     /// limit is returned unchanged. Applied at message-build time so it governs BOTH
     /// the native-vision path and the text-only OCR path uniformly.
-    private func limitedPDFForAutoInline(_ pdfData: Data) -> (data: Data, totalPages: Int, capped: Bool) {
-        let cap = FilesystemTools.pdfPagesRequiredThreshold
+    private func limitedPDFForAutoInline(_ pdfData: Data, maxPages: Int = FilesystemTools.pdfPagesRequiredThreshold) -> (data: Data, totalPages: Int, capped: Bool) {
         guard let doc = PDFDocument(data: pdfData) else { return (pdfData, 0, false) }
         let total = doc.pageCount
-        guard total > cap else { return (pdfData, total, false) }
+        guard total > maxPages else { return (pdfData, total, false) }
         let sliced = PDFDocument()
         var idx = 0
-        for i in 0..<cap {
+        for i in 0..<maxPages {
             if let page = doc.page(at: i) {
                 sliced.insert(page, at: idx)
                 idx += 1
@@ -740,6 +739,50 @@ actor OpenRouterService {
             let dataURL = "data:application/pdf;base64,\(base64String)"
             return ([.image(ImageURL(url: dataURL))], "[\(descriptor): \(path)\(cappedNote)]")
         }
+    }
+
+    /// Inlines an auto-inlined TEXT file as real text content (not a base64 image_url),
+    /// capped to read_file's page limits (first `maxLines` lines, per-line truncation, and
+    /// the 256 KB byte cap). Inlining as text matches read_file, keeps text files out of the
+    /// vision-OCR path in text-only mode, and is reliable for vision models too. Falls back
+    /// to a raw base64 part only if the bytes aren't decodable as text.
+    private func inlineTextContent(data: Data, path: String, descriptor: String) -> (parts: [ContentPart], hint: String) {
+        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            let dataURL = "data:text/plain;base64,\(data.base64EncodedString())"
+            return ([.image(ImageURL(url: dataURL))], "[\(descriptor): \(path)]")
+        }
+
+        let maxLines = FilesystemTools.maxLines
+        let maxLineLength = FilesystemTools.maxLineLength
+        let maxBytes = FilesystemTools.maxBytes
+
+        var lines = text.components(separatedBy: "\n")
+        let totalLines = lines.count
+        var capped = false
+
+        if lines.count > maxLines {
+            lines = Array(lines.prefix(maxLines))
+            capped = true
+        }
+        for i in lines.indices where lines[i].count > maxLineLength {
+            lines[i] = String(lines[i].prefix(maxLineLength)) + "… [line truncated]"
+        }
+        var body = lines.joined(separator: "\n")
+        if body.utf8.count > maxBytes {
+            let clipped = Array(body.utf8).prefix(maxBytes)
+            body = String(bytes: clipped, encoding: .utf8) ?? body
+            capped = true
+        }
+
+        let shown = lines.count
+        let header = "=== \(descriptor): \(path) ==="
+        let footer = capped
+            ? "\n\n… [showing the first \(shown) of \(totalLines) lines — use read_file with offset/limit (e.g. offset=\(shown + 1)) to read the rest]"
+            : ""
+        let hint = capped
+            ? "[\(descriptor): \(path) — \(totalLines) lines; first \(shown) shown, use read_file for the rest]"
+            : "[\(descriptor): \(path)]"
+        return ([.text("\(header)\n\(body)\(footer)")], hint)
     }
 
     private func historyMetadataNote(for message: Message) async -> String? {
@@ -1359,10 +1402,9 @@ actor OpenRouterService {
                                 contentParts.append(contentsOf: pdf.parts)
                                 textHints.append(pdf.hint)
                             } else {
-                                let base64String = documentData.base64EncodedString()
-                                let dataURL = "data:\(mimeType);base64,\(base64String)"
-                                contentParts.append(.image(ImageURL(url: dataURL)))
-                                textHints.append("[Referenced document: \(documentURL.path)]")
+                                let txt = inlineTextContent(data: documentData, path: documentURL.path, descriptor: "Referenced document")
+                                contentParts.append(contentsOf: txt.parts)
+                                textHints.append(txt.hint)
                             }
                         }
                     } else {
@@ -1408,10 +1450,9 @@ actor OpenRouterService {
                                 contentParts.append(contentsOf: pdf.parts)
                                 textHints.append(pdf.hint)
                             } else {
-                                let base64String = documentData.base64EncodedString()
-                                let dataURL = "data:\(mimeType);base64,\(base64String)"
-                                contentParts.append(.image(ImageURL(url: dataURL)))
-                                textHints.append("[Document: \(documentURL.path)]")
+                                let txt = inlineTextContent(data: documentData, path: documentURL.path, descriptor: "Document")
+                                contentParts.append(contentsOf: txt.parts)
+                                textHints.append(txt.hint)
                             }
                         } else {
                             print("[OpenRouterService] Skipping inline document \(documentFileName) due to unsupported MIME type: \(mimeType)")
@@ -2680,7 +2721,11 @@ actor OpenRouterService {
         var descriptions: [String: String] = [:]
         var contentParts: [ContentPart] = []
         var describableFiles: [(filename: String, data: Data, mimeType: String)] = []
-        
+
+        // A description only needs a sample of each file, not the whole thing.
+        let descriptionPdfPageCap = 2          // first N pages of a PDF
+        let descriptionTextByteCap = 8 * 1024  // first ~8 KB of a text file
+
         for file in files {
             guard isInlineMimeTypeSupported(file.mimeType) else {
                 descriptions[file.filename] = fallbackDescriptionForUnsupportedFile(filename: file.filename, mimeType: file.mimeType)
@@ -2689,19 +2734,39 @@ actor OpenRouterService {
             }
 
             let normalized = normalizeMimeType(file.mimeType)
-            // Always rasterize when the vision preprocessor is the target: that
-            // path routes through OpenRouter where a raw PDF data URL in image_url
-            // is rejected (e.g. a Gemini vision model). The normal description path
-            // keeps its existing model-dependent behavior.
-            if normalized == "application/pdf" && (shouldRenderPDFsForDescription || usingVisionPreprocessorForDescriptions) {
-                let pageImages = renderPDFPagesToImages(file.data, filename: file.filename)
-                if !pageImages.isEmpty {
-                    contentParts.append(contentsOf: pageImages)
-                    describableFiles.append(file)
+            // A description is a 20–50 word blurb, so only a SAMPLE of the file is sent,
+            // never the whole thing — otherwise a 60-page PDF would render 60 images (and a
+            // big text file would ship entirely) just to summarize it.
+            if normalized == "application/pdf" {
+                // First few pages are enough to characterize a document.
+                let sample = limitedPDFForAutoInline(file.data, maxPages: descriptionPdfPageCap)
+                // Always rasterize when the vision preprocessor is the target: that path
+                // routes through OpenRouter where a raw PDF data URL in image_url is rejected
+                // (e.g. a Gemini vision model). The normal path keeps model-dependent behavior.
+                if shouldRenderPDFsForDescription || usingVisionPreprocessorForDescriptions {
+                    let pageImages = renderPDFPagesToImages(sample.data, filename: file.filename)
+                    if !pageImages.isEmpty {
+                        contentParts.append(contentsOf: pageImages)
+                        describableFiles.append(file)
+                    } else {
+                        descriptions[file.filename] = fallbackDescriptionForUnsupportedFile(filename: file.filename, mimeType: file.mimeType)
+                    }
                 } else {
-                    descriptions[file.filename] = fallbackDescriptionForUnsupportedFile(filename: file.filename, mimeType: file.mimeType)
+                    let dataURL = "data:application/pdf;base64,\(sample.data.base64EncodedString())"
+                    contentParts.append(.image(ImageURL(url: dataURL)))
+                    describableFiles.append(file)
                 }
+            } else if let text = String(data: file.data, encoding: .utf8) ?? String(data: file.data, encoding: .isoLatin1) {
+                // Text — the opening chunk is enough to describe it; send as real text.
+                let capped = text.utf8.count > descriptionTextByteCap
+                let sample = capped
+                    ? (String(bytes: Array(text.utf8).prefix(descriptionTextByteCap), encoding: .utf8) ?? text)
+                    : text
+                let note = capped ? "\n… [truncated — sample for description only]" : ""
+                contentParts.append(.text("=== \(file.filename) ===\n\(sample)\(note)"))
+                describableFiles.append(file)
             } else {
+                // Not decodable as text — fall back to raw inline.
                 let base64String = file.data.base64EncodedString()
                 let dataURL = "data:\(file.mimeType);base64,\(base64String)"
                 contentParts.append(.image(ImageURL(url: dataURL)))
