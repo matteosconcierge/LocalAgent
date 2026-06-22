@@ -2595,7 +2595,12 @@ actor OpenRouterService {
         // authoritative and only fall back to bare numbers when the model emitted no
         // bracketed header at all — and even then only when the number is the next one
         // we expect, so list items inside a block can't masquerade as the next header.
-        let bracketRegex = try? NSRegularExpression(pattern: #"^\s*\[(\d{1,3})\]\s*:?\s*"#)
+        // The bracket header REQUIRES the trailing colon (the exact prompted form), so a
+        // transcription line like "[2] Reference title" can't be mistaken for a header.
+        let bracketRegex = try? NSRegularExpression(pattern: #"^\s*\[(\d{1,3})\]\s*:\s*"#)
+        // Lenient variant (colon optional) used only to strip a leading header token in
+        // the single-item fast path, where there is nothing to split anyway.
+        let bracketStripRegex = try? NSRegularExpression(pattern: #"^\s*\[(\d{1,3})\]\s*:?\s*"#)
         let bareRegex = try? NSRegularExpression(pattern: #"^\s*(\d{1,3})\s*[:.\)]\s*"#)
 
         func headerNumber(_ line: String, _ regex: NSRegularExpression?) -> (n: Int, bodyStart: String.Index)? {
@@ -2615,7 +2620,7 @@ actor OpenRouterService {
             // numbered list inside the transcription fragments the content.
             var body = content
             if let first = content.components(separatedBy: "\n").first {
-                if let h = headerNumber(first, bracketRegex) ?? headerNumber(first, bareRegex) {
+                if let h = headerNumber(first, bracketStripRegex) ?? headerNumber(first, bareRegex) {
                     let rest = String(first[h.bodyStart...])
                     let remainingLines = Array(content.components(separatedBy: "\n").dropFirst())
                     body = ([rest] + remainingLines).joined(separator: "\n")
