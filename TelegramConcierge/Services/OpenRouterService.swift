@@ -2587,51 +2587,88 @@ actor OpenRouterService {
         // by position. So a mangled or duplicated header can't silently drop an item —
         // it falls through to positional recovery instead of vanishing.
         let itemCount = hashOrder.count
-        // Header forms accepted: "[N]:", "[N] ", "N:", "N." or "N)" at line start.
-        let headerRegex = try? NSRegularExpression(pattern: #"^\s*\[?(\d{1,3})\]?\s*[:.\)]\s*"#)
+        var slots = [String?](repeating: nil, count: itemCount)
 
-        var blocks: [(ordinal: Int?, lines: [String])] = []
-        var current: (ordinal: Int?, lines: [String])?
+        // The bracketed "[N]:" form is the contract the prompt asks for; a bare "N." /
+        // "N)" / "N:" is a far weaker signal because a verbatim transcription routinely
+        // contains numbered lists ("1. Foo", "2) Bar"). So we treat brackets as
+        // authoritative and only fall back to bare numbers when the model emitted no
+        // bracketed header at all — and even then only when the number is the next one
+        // we expect, so list items inside a block can't masquerade as the next header.
+        let bracketRegex = try? NSRegularExpression(pattern: #"^\s*\[(\d{1,3})\]\s*:?\s*"#)
+        let bareRegex = try? NSRegularExpression(pattern: #"^\s*(\d{1,3})\s*[:.\)]\s*"#)
 
-        for line in content.components(separatedBy: "\n") {
-            var declared: Int?
-            var remainder: String?
-            if let regex = headerRegex {
-                let ns = NSRange(line.startIndex..<line.endIndex, in: line)
-                if let m = regex.firstMatch(in: line, range: ns),
-                   let numRange = Range(m.range(at: 1), in: line),
-                   let n = Int(line[numRange]), n >= 1, n <= itemCount,
-                   let fullRange = Range(m.range(at: 0), in: line) {
-                    declared = n
-                    remainder = String(line[fullRange.upperBound...])
+        func headerNumber(_ line: String, _ regex: NSRegularExpression?) -> (n: Int, bodyStart: String.Index)? {
+            guard let regex else { return nil }
+            let ns = NSRange(line.startIndex..<line.endIndex, in: line)
+            guard let m = regex.firstMatch(in: line, range: ns),
+                  let numRange = Range(m.range(at: 1), in: line),
+                  let n = Int(line[numRange]), n >= 1, n <= itemCount,
+                  let fullRange = Range(m.range(at: 0), in: line) else { return nil }
+            return (n, fullRange.upperBound)
+        }
+
+        if itemCount == 1 {
+            // Single item (the dominant case: one attached file). There is nothing to
+            // split, so the whole response IS item 1 — just strip one leading "[1]:" /
+            // "1." header if the model added one. This removes any chance that a
+            // numbered list inside the transcription fragments the content.
+            var body = content
+            if let first = content.components(separatedBy: "\n").first {
+                if let h = headerNumber(first, bracketRegex) ?? headerNumber(first, bareRegex) {
+                    let rest = String(first[h.bodyStart...])
+                    let remainingLines = Array(content.components(separatedBy: "\n").dropFirst())
+                    body = ([rest] + remainingLines).joined(separator: "\n")
                 }
             }
-
-            if let _ = declared {
-                if let cur = current { blocks.append(cur) }
-                let firstLine = (remainder ?? "").trimmingCharacters(in: .whitespaces)
-                current = (declared, firstLine.isEmpty ? [] : [firstLine])
-            } else if current != nil {
-                current!.lines.append(line)
+            slots[0] = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            let usingBrackets = content.components(separatedBy: "\n").contains {
+                headerNumber($0, bracketRegex) != nil
             }
-        }
-        if let cur = current { blocks.append(cur) }
 
-        // Assign blocks to per-item slots.
-        var slots = [String?](repeating: nil, count: itemCount)
-        var positional: [[String]] = []   // blocks whose ordinal was missing/duplicate
-        for block in blocks {
-            if let o = block.ordinal, slots[o - 1] == nil {
-                slots[o - 1] = block.lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            } else {
-                positional.append(block.lines)
+            var blocks: [(ordinal: Int?, lines: [String])] = []
+            var current: (ordinal: Int?, lines: [String])?
+            var expectedNext = 1   // only consulted in the bare-number fallback
+
+            for line in content.components(separatedBy: "\n") {
+                var declared: Int?
+                var remainder: String?
+
+                if let h = headerNumber(line, bracketRegex) {
+                    declared = h.n
+                    remainder = String(line[h.bodyStart...])
+                } else if !usingBrackets, let h = headerNumber(line, bareRegex), h.n == expectedNext {
+                    declared = h.n
+                    remainder = String(line[h.bodyStart...])
+                }
+
+                if let d = declared {
+                    if let cur = current { blocks.append(cur) }
+                    let firstLine = (remainder ?? "").trimmingCharacters(in: .whitespaces)
+                    current = (d, firstLine.isEmpty ? [] : [firstLine])
+                    expectedNext = d + 1
+                } else if current != nil {
+                    current!.lines.append(line)
+                }
             }
-        }
-        // Fill any still-empty slots, in order, with the leftover blocks (positional recovery).
-        var leftoverIdx = 0
-        for i in slots.indices where slots[i] == nil && leftoverIdx < positional.count {
-            slots[i] = positional[leftoverIdx].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            leftoverIdx += 1
+            if let cur = current { blocks.append(cur) }
+
+            // Assign blocks to per-item slots.
+            var positional: [[String]] = []   // blocks whose ordinal was missing/duplicate
+            for block in blocks {
+                if let o = block.ordinal, slots[o - 1] == nil {
+                    slots[o - 1] = block.lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    positional.append(block.lines)
+                }
+            }
+            // Fill any still-empty slots, in order, with the leftover blocks (positional recovery).
+            var leftoverIdx = 0
+            for i in slots.indices where slots[i] == nil && leftoverIdx < positional.count {
+                slots[i] = positional[leftoverIdx].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                leftoverIdx += 1
+            }
         }
 
         var descriptions: [String: String] = [:]
