@@ -697,6 +697,62 @@ actor OpenRouterService {
         return !requestedModel.lowercased().contains("gemini")
     }
 
+    /// Maximum dimension (in pixels) for images sent to the vision preprocessor.
+    /// Gemini's API internally tiles images into 768×768 blocks, so resolutions
+    /// above ~1920px add bandwidth and latency without improving OCR quality.
+    private static let visionPreprocessorMaxDimension: CGFloat = 1920
+
+    /// Downscale an image data URL so its longest side does not exceed
+    /// `visionPreprocessorMaxDimension`.  Returns a JPEG data URL (quality 85)
+    /// when resizing was applied, or the original data URL when the image is
+    /// already within the limit or cannot be decoded.  This is a bandwidth /
+    /// latency optimisation only — Gemini's own tiling preserves detail.
+    private func downscaleForVisionPreprocessor(_ dataURL: String) -> String {
+        let mime = mimeType(fromDataURL: dataURL) ?? ""
+        guard mime.hasPrefix("image/") else { return dataURL }
+
+        guard let rawData = dataFromDataURL(dataURL) else { return dataURL }
+        guard let nsImage = NSImage(data: rawData) else { return dataURL }
+
+        let originalSize = nsImage.size
+        let longestSide = max(originalSize.width, originalSize.height)
+        guard longestSide > Self.visionPreprocessorMaxDimension else { return dataURL }
+
+        let scale = Self.visionPreprocessorMaxDimension / longestSide
+        let newSize = NSSize(width: originalSize.width * scale, height: originalSize.height * scale)
+
+        guard let tiffData = nsImage.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiffData) else { return dataURL }
+
+        let resizedBitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(newSize.width),
+            pixelsHigh: Int(newSize.height),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        guard let resized = resizedBitmap else { return dataURL }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: resized)
+        nsImage.draw(in: NSRect(origin: .zero, size: newSize),
+                     from: .zero,
+                     operation: .copy,
+                     fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let jpegData = resized.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else {
+            return dataURL
+        }
+
+        return "data:image/jpeg;base64,\(jpegData.base64EncodedString())"
+    }
+
     /// Renders each page of a PDF document to a PNG image.
     /// Used as a fallback for providers that don't support native PDF input.
     private func renderPDFPagesToImages(_ pdfData: Data, filename: String) -> [ContentPart] {
@@ -2477,7 +2533,11 @@ actor OpenRouterService {
                 if !pages.isEmpty { itemParts = pages }
             }
             if itemParts.isEmpty {
-                itemParts = [.image(ImageURL(url: item.dataURL))]
+                // Downscale large images before sending to the vision preprocessor.
+                // Gemini tiles internally at 768×768, so anything above ~1920px
+                // only adds upload time without improving OCR accuracy.
+                let optimizedURL = downscaleForVisionPreprocessor(item.dataURL)
+                itemParts = [.image(ImageURL(url: optimizedURL))]
             }
 
             // Interleave a marker before each item's image(s). The contract key is
